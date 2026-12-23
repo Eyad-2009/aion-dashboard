@@ -406,10 +406,11 @@ async function settingsTabHtml(tab) {
 
     <details class="int-acc">
       <summary>
-        <span class="int-left"><b>🟢 Spotify</b><small class="muted">${spConn ? esc(s.spotify_user || 'Connected · Live Now Playing + Controls') : 'Live Now Playing &amp; ⏮ ⏯ ⏭ controls'}</small></span>
-        <span class="int-right"><span class="streak-badge">${spConn ? 'Connected' : 'Off'}</span></span>
+        <span class="int-left"><b>🟢 Spotify</b><small class="muted">${spConn ? (s.spotify_last_error ? esc(s.spotify_last_error) : esc(s.spotify_user || 'Connected · Live Now Playing + Controls')) : 'Live Now Playing &amp; ⏮ ⏯ ⏭ controls (Requires Spotify Premium)'}</small></span>
+        <span class="int-right"><span class="streak-badge">${spConn ? (s.spotify_last_error ? 'Premium Req.' : 'Connected') : 'Off'}</span></span>
       </summary>
       <div class="int-body">
+        ${s.spotify_last_error ? `<p style="font-size:12px;color:var(--high)">⚠ ${esc(s.spotify_last_error)}. For Free Spotify, connect Spotify inside <b>Last.fm</b> (free) under Apple Music &amp; Media below, or run <code>node media-bridge.js</code> on PC.</p>` : ''}
         <div class="row wrap" style="gap:6px">
           ${spConn ? `<button type="button" class="btn sm primary" data-s="npRefresh">↻ Refresh Track</button><button type="button" class="btn sm" data-s="spDisc">Disconnect</button>` : ''}
           ${!spConn && spReady ? `<a class="btn sm primary" href="/api/spotify/oauth/start">🔗 Connect Spotify</a>` : ''}
@@ -432,23 +433,19 @@ async function settingsTabHtml(tab) {
 
     <details class="int-acc">
       <summary>
-        <span class="int-left"><b>🎵 Apple Music &amp; Device Media</b><small class="muted">${npHas(np) ? `${np.is_playing ? '▶' : '⏸'} ${esc(np.title)}` : 'iPhone Shortcut, PC Bridge, ListenBrainz/Last.fm'}</small></span>
+        <span class="int-left"><b>🎵 Apple Music &amp; Device Media</b><small class="muted">${npHas(np) ? `${np.is_playing ? '▶' : '⏸'} ${esc(np.title)}` : 'Last.fm (Free Spotify + Apple Music), ListenBrainz, PC Bridge'}</small></span>
         <span class="int-right"><span class="streak-badge">${npHas(np) ? (np.is_playing ? 'Playing' : 'Paused') : 'Idle'}</span></span>
       </summary>
       <div class="int-body">
         <form id="mediaForm" class="stack" style="gap:7px">
           <label class="pop-lbl">ListenBrainz username (free)<input name="listenbrainz_user" value="${esc(s.listenbrainz_user || '')}" placeholder="username" autocomplete="off"></label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
-            <label class="pop-lbl">Last.fm user<input name="lastfm_user" value="${esc(s.lastfm_user || '')}" autocomplete="off"></label>
-            <label class="pop-lbl">Last.fm key<input name="lastfm_api_key" type="password" placeholder="${s.has_lastfm_api_key ? '•••• saved' : 'optional'}" autocomplete="off"></label>
+            <label class="pop-lbl">Last.fm user (works w/ Free Spotify)<input name="lastfm_user" value="${esc(s.lastfm_user || '')}" autocomplete="off"></label>
+            <label class="pop-lbl">Last.fm API key<input name="lastfm_api_key" type="password" placeholder="${s.has_lastfm_api_key ? '•••• saved' : 'last.fm/api/account/create'}" autocomplete="off"></label>
           </div>
           <div class="row between"><button type="button" class="btn sm" data-s="npRefresh">↻ Refresh</button><button class="btn sm primary">Save</button></div>
         </form>
-        <details class="set-det"><summary>📱 iPhone Shortcut</summary>
-          <div class="row between" style="margin-top:6px"><code style="font-size:11px;word-break:break-all">POST ${esc(location.origin)}/api/media/now-playing</code><button type="button" class="btn sm" data-s="copyNpUrl">Copy</button></div>
-          <p class="muted" style="font-size:11.5px;margin-top:4px">Send JSON <code>title</code>, <code>artist</code>, <code>album</code>, <code>duration_sec</code>, <code>position_sec</code> (or <code>url</code> + <code>position_sec</code>) with header <code>x-api-key</code>.</p>
-        </details>
-        <details class="set-det"><summary>🖥 Windows PC Bridge</summary>
+        <details class="set-det"><summary>🖥 Windows PC Bridge (Apple Music &amp; Free Spotify)</summary>
           <div class="row between" style="margin-top:6px"><code style="font-size:11.5px">node media-bridge.js</code><button type="button" class="btn sm" data-s="copyBridgeCmd">Copy</button></div>
         </details>
       </div>
