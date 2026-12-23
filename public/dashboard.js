@@ -216,17 +216,17 @@ function npHas(np) { return Boolean(np && !np.idle && np.title); }
 
 function nowPlayingCard(np, span = 'span-6') {
   const has = npHas(np), playing = has && np.is_playing;
-  const art = safeUrl(np?.artwork_url), am = safeUrl(np?.apple_music_url);
+  const art = safeUrl(np?.artwork_url), am = safeUrl(np?.apple_music_url), sp = safeUrl(np?.spotify_url);
   const pos = has ? Math.min(np.duration_sec || Infinity, (np.position_sec || 0)) : 0;
   const pct = has && np.duration_sec ? Math.min(100, (pos / np.duration_sec) * 100) : 0;
   return `<div class="glass card np-card ${span} ${playing ? 'playing' : ''}" id="npCard">
     ${art ? `<div class="np-backdrop" style="background-image:url('${esc(art)}')"></div>` : ''}
-    <h2><span>Now Playing</span><span class="streak-badge">${esc(has ? (np.source || 'Apple Music') : 'Apple Music')}${has && !playing ? ' · Paused' : ''}</span></h2>
+    <h2><span>Now Playing</span><span class="streak-badge">${esc(has ? (np.source || 'Media') : 'Music')}${has && !playing ? ' · Paused' : ''}</span></h2>
     <div class="np-main">
       <div class="np-art">${art ? `<img src="${esc(art)}" alt="" loading="lazy">` : '<span>♪</span>'}</div>
       <div class="np-meta">
         <div class="np-title">${has ? esc(np.title) : 'Nothing playing'}</div>
-        <div class="np-artist">${has ? esc([np.artist, np.album].filter(Boolean).join(' · ')) : 'Play something in Apple Music'}</div>
+        <div class="np-artist">${has ? esc([np.artist, np.album].filter(Boolean).join(' · ')) : 'Play something in Spotify or Apple Music'}</div>
         <div class="np-eq ${playing ? 'on' : ''}"><i></i><i></i><i></i><i></i></div>
       </div>
     </div>
@@ -237,7 +237,8 @@ function nowPlayingCard(np, span = 'span-6') {
     </div>
     <div class="np-controls">
       ${has && np.controllable ? `<button type="button" class="btn sm" data-a="npPrev" aria-label="Previous">⏮</button><button type="button" class="btn sm primary" data-a="npToggle" aria-label="Play or pause">⏯</button><button type="button" class="btn sm" data-a="npNext" aria-label="Next">⏭</button>` : ''}
-      ${has && am ? `<a class="btn sm" href="${esc(am)}" target="_blank" rel="noopener">Open in Apple Music ↗</a>` : ''}
+      ${has && sp ? `<a class="btn sm" href="${esc(sp)}" target="_blank" rel="noopener">Open in Spotify ↗</a>` : ''}
+      ${has && !sp && am ? `<a class="btn sm" href="${esc(am)}" target="_blank" rel="noopener">Open in Apple Music ↗</a>` : ''}
       ${!has ? `<button type="button" class="btn sm" data-a="setupMedia">⚙ Setup Media</button>` : ''}
     </div>
   </div>`;
@@ -348,7 +349,19 @@ const THEMES = [
   { id: 'cyber-crimson', name: 'Cyber Crimson', sub: 'Stealth Carbon & Ember', sw: ['#ff7a90', '#fb923c', '#0b0608'], palette: [[255,122,144],[251,146,60],[103,232,249]] },
   { id: 'emerald-noir', name: 'Emerald Noir', sub: 'Deep Pine & Champagne', sw: ['#6ee7b7', '#f3d082', '#05100c'], palette: [[110,231,183],[243,208,130],[94,234,212]] },
   { id: 'cobalt-atelier', name: 'Cobalt Atelier', sub: 'Sapphire & Copper', sw: ['#93c5fd', '#f5b076', '#060a16'], palette: [[147,197,253],[245,176,118],[103,232,249]] },
-  { id: 'monolith-zinc', name: 'Monolith Zinc', sub: 'Graphite & Signal Amber', sw: ['#d4d4d8', '#fbbf24', '#09090b'], palette: [[212,212,216],[251,191,36],[161,161,170]] }
+  { id: 'monolith-zinc', name: 'Monolith Zinc', sub: 'Graphite & Signal Amber', sw: ['#d4d4d8', '#fbbf24', '#09090b'], palette: [[212,212,216],[251,191,36],[161,161,170]] },
+  { id: 'rose-quartz', name: 'Rose Quartz', sub: 'Velvet Rose & Silk', sw: ['#f472b6', '#f5c29b', '#10080d'], palette: [[244,114,182],[245,194,155],[196,181,253]] },
+  { id: 'solar-flare', name: 'Solar Flare', sub: 'Obsidian & Molten Amber', sw: ['#fb923c', '#fbbf24', '#0c0704'], palette: [[249,115,22],[251,191,36],[253,164,175]] },
+  { id: 'amethyst-mist', name: 'Amethyst Mist', sub: 'Ultraviolet & Orchid', sw: ['#c084fc', '#e879f9', '#090612'], palette: [[192,132,252],[232,121,249],[103,232,249]] },
+  { id: 'nordic-slate', name: 'Nordic Slate', sub: 'Arctic Slate & Titanium', sw: ['#93c5fd', '#38bdf8', '#080d14'], palette: [[147,197,253],[56,189,248],[94,234,212]] }
+];
+const PATTERNS = [
+  { id: 'clouds', icon: '☁️', name: 'Nebula Clouds' },
+  { id: 'starfield', icon: '✨', name: 'Starfield Warp' },
+  { id: 'aurora', icon: '🌌', name: 'Polar Aurora' },
+  { id: 'vortex', icon: '🌀', name: 'Galaxy Vortex' },
+  { id: 'rain', icon: '🌧️', name: 'Glass Rain' },
+  { id: 'constellation', icon: '🕸️', name: 'Constellation' }
 ];
 function applyTheme(id, persist = true) {
   const t = THEMES.find(x => x.id === id) || THEMES[0];
@@ -362,54 +375,84 @@ async function settingsTabHtml(tab) {
   if (tab === 'integrations') {
     const s = await api('GET', '/api/settings');
     const np = await api('GET', '/api/media/now-playing').catch(() => null);
-    const connected = Boolean(s.google_oauth_connected);
-    const refreshReady = Boolean(s.google_refresh_configured && s.google_has_refresh_token);
+    const gConn = Boolean(s.google_oauth_connected);
+    const gRefresh = Boolean(s.google_refresh_configured && s.google_has_refresh_token);
+    const spConn = Boolean(s.spotify_connected);
+    const spReady = Boolean(s.spotify_client_id && s.has_spotify_client_secret);
+    const spRedirect = `${location.origin}/api/spotify/oauth/callback`;
     return `
-    <div class="set-sec">
-      <div class="row between"><b>Google Calendar v3 &amp; Tasks v1</b><span class="streak-badge">${connected ? (refreshReady ? 'Auto-Refresh Active' : 'Connected') : 'Not connected'}</span></div>
-      <p class="muted" id="gStatusText" style="font-size:12.5px">${connected ? `Connected as <b>${esc(s.google_connected_email || sessionUser?.email || 'Google account')}</b>${s.google_has_refresh_token ? ' · Refresh token stored in <code>user_google_tokens</code>' : ''}` : 'Sign in with Google to grant Calendar &amp; Tasks sync.'}${s.last_google_sync ? ` · Last synced ${fmtIso12(s.last_google_sync)}` : ''}</p>
-      <div class="row wrap" style="gap:8px">
-        ${connected ? `<button type="button" class="btn sm primary" data-s="gsync">↻ Sync Now</button>` : ''}
-        <button type="button" class="btn sm ${connected ? '' : 'primary'}" data-s="greconnect">${connected ? '🔗 Reconnect Google Permissions' : '🔗 Connect with Google'}</button>
-        ${connected ? `<button type="button" class="btn sm" data-s="gdisc">Disconnect</button>` : ''}
-      </div>
-      <details class="set-det" ${s.google_refresh_configured ? '' : 'open'}>
-        <summary>Silent 1-hour token refresh credentials ${s.google_refresh_configured ? '(configured ✓)' : '(needed for background refresh)'}</summary>
-        <p class="muted" style="font-size:12px;margin:8px 0">Paste the same Google OAuth <b>Client ID</b> &amp; <b>Client Secret</b> you added in Supabase Auth (or set <code>GOOGLE_CLIENT_ID</code> &amp; <code>GOOGLE_CLIENT_SECRET</code> in Vercel) so AION silently refreshes expired 1-hour Google tokens via <code>oauth2.googleapis.com/token</code>.</p>
-        <form id="gOauthForm" class="stack" style="gap:8px">
-          <input name="google_client_id" placeholder="Google Client ID (....apps.googleusercontent.com)" value="${esc(s.google_client_id || '')}" autocomplete="off">
-          <input name="google_client_secret" type="password" placeholder="${s.has_google_client_secret ? '•••••••• saved (leave blank to keep)' : 'Google Client Secret'}" autocomplete="off">
-          <button class="btn sm primary">Save refresh credentials</button>
-        </form>
-      </details>
-    </div>
-    <div class="set-sec">
-      <div class="row between"><b>Apple Music & Device Media</b><button type="button" class="btn sm" data-s="npRefresh">↻ Refresh</button></div>
-      <p class="muted" style="font-size:12.5px" id="npSettingsLine">${npHas(np) ? `${np.is_playing ? '▶' : '⏸'} ${esc(np.title)}${np.artist ? ' — ' + esc(np.artist) : ''} <span class="muted">(${esc(np.source || '')})</span>` : 'Nothing detected yet. Pick one of the options below.'}</p>
-      <form id="mediaForm" class="stack" style="gap:8px">
-        <label class="pop-lbl">ListenBrainz username (free, auto-detects Apple Music scrobbles)<input name="listenbrainz_user" value="${esc(s.listenbrainz_user || '')}" placeholder="username" autocomplete="off"></label>
-        <div class="row-2" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <label class="pop-lbl">Last.fm username<input name="lastfm_user" value="${esc(s.lastfm_user || '')}" autocomplete="off"></label>
-          <label class="pop-lbl">Last.fm API key<input name="lastfm_api_key" type="password" placeholder="${s.has_lastfm_api_key ? '•••• saved' : 'optional'}" autocomplete="off"></label>
+    <details class="int-acc">
+      <summary>
+        <span class="int-left"><b>📅 Google Calendar &amp; Tasks</b><small class="muted">${gConn ? esc(s.google_connected_email || sessionUser?.email || 'Connected') : 'Not connected'}</small></span>
+        <span class="int-right"><span class="streak-badge">${gConn ? (gRefresh ? 'Auto-Refresh' : 'Connected') : 'Off'}</span></span>
+      </summary>
+      <div class="int-body">
+        <p class="muted" id="gStatusText" style="font-size:12px">${gConn ? `Synced via Google Calendar v3 &amp; Tasks v1${s.last_google_sync ? ` · Last: ${fmtIso12(s.last_google_sync)}` : ''}` : 'Connect Google to sync events and two-way tasks.'}</p>
+        <div class="row wrap" style="gap:6px">
+          ${gConn ? `<button type="button" class="btn sm primary" data-s="gsync">↻ Sync Now</button>` : ''}
+          <button type="button" class="btn sm ${gConn ? '' : 'primary'}" data-s="greconnect">${gConn ? 'Reconnect Permissions' : 'Connect Google'}</button>
+          ${gConn ? `<button type="button" class="btn sm" data-s="gdisc">Disconnect</button>` : ''}
         </div>
-        <button class="btn sm primary">Save media sources</button>
-      </form>
-      <details class="set-det"><summary>📱 iPhone Apple Music Shortcut</summary>
-        <ol class="muted" style="font-size:12px;padding-left:18px;margin:8px 0">
-          <li>Shortcuts → new shortcut → <b>Get Current Song</b>.</li>
-          <li>Add <b>Get Contents of URL</b> → Method <b>POST</b> → JSON body with <code>title</code>, <code>artist</code>, <code>album</code>, <code>duration_sec</code>, and <code>position_sec</code> (seconds or <code>m:ss</code>). Re-sending the same song or updating <code>url</code> / <code>position_sec</code> updates elapsed time without restarting the play.</li>
-          <li>Add header <code>x-api-key</code> with your API key.</li>
-          <li>Run it from your Home Screen, or as an Automation when the Music app opens.</li>
-        </ol>
-        <div class="row between"><code style="font-size:11px;word-break:break-all">POST ${esc(location.origin)}/api/media/now-playing</code><button type="button" class="btn sm" data-s="copyNpUrl">Copy</button></div>
-        <p class="muted" style="font-size:11.5px;margin-top:6px">iOS can't push continuously, so for hands-free updates use a ListenBrainz/Last.fm scrobbler app that supports Apple Music.</p>
-      </details>
-      <details class="set-det"><summary>🖥 Windows live bridge (PC Apple Music)</summary>
-        <p class="muted" style="font-size:12px;margin:8px 0">Keep this running on your PC and your live site (including iPhone/iPad) shows what plays in Apple Music:</p>
-        <div class="row between"><code style="font-size:11.5px">node media-bridge.js</code><button type="button" class="btn sm" data-s="copyBridgeCmd">Copy</button></div>
-        <p class="muted" style="font-size:11.5px;margin-top:6px">Running AION locally (<code>node server.js</code>) also reads your PC media directly and enables ⏮ ⏯ ⏭ controls.</p>
-      </details>
-    </div>`;
+        <details class="set-det">
+          <summary>Refresh credentials ${s.google_refresh_configured ? '(saved ✓)' : '(for 1h auto-refresh)'}</summary>
+          <form id="gOauthForm" class="stack" style="gap:7px;margin-top:8px">
+            <input name="google_client_id" placeholder="Google Client ID" value="${esc(s.google_client_id || '')}" autocomplete="off">
+            <input name="google_client_secret" type="password" placeholder="${s.has_google_client_secret ? '•••• saved (leave blank to keep)' : 'Google Client Secret'}" autocomplete="off">
+            <button class="btn sm primary">Save</button>
+          </form>
+        </details>
+      </div>
+    </details>
+
+    <details class="int-acc">
+      <summary>
+        <span class="int-left"><b>🟢 Spotify</b><small class="muted">${spConn ? esc(s.spotify_user || 'Connected · Live Now Playing + Controls') : 'Live Now Playing &amp; ⏮ ⏯ ⏭ controls'}</small></span>
+        <span class="int-right"><span class="streak-badge">${spConn ? 'Connected' : 'Off'}</span></span>
+      </summary>
+      <div class="int-body">
+        <div class="row wrap" style="gap:6px">
+          ${spConn ? `<button type="button" class="btn sm primary" data-s="npRefresh">↻ Refresh Track</button><button type="button" class="btn sm" data-s="spDisc">Disconnect</button>` : ''}
+          ${!spConn && spReady ? `<a class="btn sm primary" href="/api/spotify/oauth/start">🔗 Connect Spotify</a>` : ''}
+        </div>
+        <details class="set-det" ${spConn ? '' : 'open'}>
+          <summary>Spotify App setup ${spReady ? '(saved ✓)' : ''}</summary>
+          <ol class="muted" style="font-size:11.5px;padding-left:16px;margin:6px 0">
+            <li>Open <b>developer.spotify.com/dashboard</b> → Create app.</li>
+            <li>Add Redirect URI: <code>${esc(spRedirect)}</code> <button type="button" class="btn sm" data-s="copySpRedirect">Copy</button></li>
+            <li>Paste Client ID &amp; Secret below, Save, then click Connect Spotify.</li>
+          </ol>
+          <form id="spOauthForm" class="stack" style="gap:7px">
+            <input name="spotify_client_id" placeholder="Spotify Client ID" value="${esc(s.spotify_client_id || '')}" autocomplete="off">
+            <input name="spotify_client_secret" type="password" placeholder="${s.has_spotify_client_secret ? '•••• saved (leave blank to keep)' : 'Spotify Client Secret'}" autocomplete="off">
+            <button class="btn sm primary">Save Spotify credentials</button>
+          </form>
+        </details>
+      </div>
+    </details>
+
+    <details class="int-acc">
+      <summary>
+        <span class="int-left"><b>🎵 Apple Music &amp; Device Media</b><small class="muted">${npHas(np) ? `${np.is_playing ? '▶' : '⏸'} ${esc(np.title)}` : 'iPhone Shortcut, PC Bridge, ListenBrainz/Last.fm'}</small></span>
+        <span class="int-right"><span class="streak-badge">${npHas(np) ? (np.is_playing ? 'Playing' : 'Paused') : 'Idle'}</span></span>
+      </summary>
+      <div class="int-body">
+        <form id="mediaForm" class="stack" style="gap:7px">
+          <label class="pop-lbl">ListenBrainz username (free)<input name="listenbrainz_user" value="${esc(s.listenbrainz_user || '')}" placeholder="username" autocomplete="off"></label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
+            <label class="pop-lbl">Last.fm user<input name="lastfm_user" value="${esc(s.lastfm_user || '')}" autocomplete="off"></label>
+            <label class="pop-lbl">Last.fm key<input name="lastfm_api_key" type="password" placeholder="${s.has_lastfm_api_key ? '•••• saved' : 'optional'}" autocomplete="off"></label>
+          </div>
+          <div class="row between"><button type="button" class="btn sm" data-s="npRefresh">↻ Refresh</button><button class="btn sm primary">Save</button></div>
+        </form>
+        <details class="set-det"><summary>📱 iPhone Shortcut</summary>
+          <div class="row between" style="margin-top:6px"><code style="font-size:11px;word-break:break-all">POST ${esc(location.origin)}/api/media/now-playing</code><button type="button" class="btn sm" data-s="copyNpUrl">Copy</button></div>
+          <p class="muted" style="font-size:11.5px;margin-top:4px">Send JSON <code>title</code>, <code>artist</code>, <code>album</code>, <code>duration_sec</code>, <code>position_sec</code> (or <code>url</code> + <code>position_sec</code>) with header <code>x-api-key</code>.</p>
+        </details>
+        <details class="set-det"><summary>🖥 Windows PC Bridge</summary>
+          <div class="row between" style="margin-top:6px"><code style="font-size:11.5px">node media-bridge.js</code><button type="button" class="btn sm" data-s="copyBridgeCmd">Copy</button></div>
+        </details>
+      </div>
+    </details>`;
   }
   if (tab === 'account') {
     const u = sessionUser;
@@ -432,6 +475,7 @@ async function settingsTabHtml(tab) {
   if (tab === 'prefs') {
     const F = window.AionFeedback || {};
     const theme = (() => { try { return localStorage.getItem('aion_theme') || 'obsidian-glass'; } catch { return 'obsidian-glass'; } })();
+    const pat = window.ParticleClouds?.pattern || (() => { try { return localStorage.getItem('aion_particle_pattern') || 'clouds'; } catch { return 'clouds'; } })();
     return `<div class="set-sec">
       <div class="row between"><b>Sound & Haptics</b><button type="button" class="btn sm" id="fbTestBtn">♪ Test</button></div>
       <label class="toggle-row"><span>Sound effects</span><input type="checkbox" class="switch" id="fbSoundToggle" ${F.soundEnabled ? 'checked' : ''}></label>
@@ -440,14 +484,17 @@ async function settingsTabHtml(tab) {
         <input type="range" id="fbVolumeSlider" min="0" max="1" step="0.05" value="${F.volume ?? 0.2}" style="flex:1;padding:0;background:none;border:0;box-shadow:none">
         <span class="mono tnum muted" id="fbVolumeVal" style="font-size:11.5px;width:34px;text-align:right">${Math.round((F.volume ?? 0.2) * 100)}%</span></div>
     </div>
-    <div class="set-sec"><b>Targets & Budget</b>
-      <div class="row wrap" style="gap:8px;margin-top:8px"><button type="button" class="btn sm" data-s="targets">Daily nutrition targets</button><button type="button" class="btn sm" data-s="budget">Monthly budget & savings</button></div>
+    <div class="set-sec"><b>Background Particle Pattern</b>
+      <div class="pat-grid" style="margin-top:6px">${PATTERNS.map(p => `<button type="button" class="pat-chip ${p.id === pat ? 'active' : ''}" data-pat-id="${p.id}"><span>${p.icon}</span><b>${esc(p.name)}</b></button>`).join('')}</div>
     </div>
-    <div class="set-sec"><b>Appearance & Themes</b>
+    <div class="set-sec"><b>Appearance & Themes (${THEMES.length})</b>
       <div class="theme-grid" style="margin-top:6px">${THEMES.map(t => `<button type="button" class="theme-chip ${t.id === theme ? 'active' : ''}" data-theme-id="${t.id}">
         <span class="theme-sw">${t.sw.map(c => `<i style="background:${c}"></i>`).join('')}</span>
         <span class="theme-txt"><b>${esc(t.name)}</b><small>${esc(t.sub)}</small></span>
       </button>`).join('')}</div>
+    </div>
+    <div class="set-sec"><b>Targets & Budget</b>
+      <div class="row wrap" style="gap:8px;margin-top:6px"><button type="button" class="btn sm" data-s="targets">Daily nutrition targets</button><button type="button" class="btn sm" data-s="budget">Monthly budget & savings</button></div>
     </div>`;
   }
   const ov = await api('GET', '/api/overview').catch(() => ({}));
@@ -471,11 +518,14 @@ async function openSettingsModal(tab = 'integrations') {
     if (f) f.onsubmit = act(async e => { e.preventDefault(); await api('PUT', '/api/settings', fd(f)); fb('check'); toast(msg); openSettingsModal(tab); });
   };
   saveForm('#gOauthForm', 'Google refresh credentials saved');
+  saveForm('#spOauthForm', 'Spotify credentials saved');
   saveForm('#mediaForm', 'Media sources saved');
   const on = {
     gsync: () => runGoogleSync({ silent: false }),
-    greconnect: () => startGoogleSignIn(),
+    greconnect: () => startGoogleSignIn({ forceConsent: true }),
     gdisc: async () => { await api('POST', '/api/google/disconnect'); toast('Google tokens cleared'); refreshConnectionDot(); openSettingsModal(tab); },
+    spDisc: async () => { await api('POST', '/api/spotify/disconnect'); toast('Spotify disconnected'); openSettingsModal(tab); },
+    copySpRedirect: () => copyText(`${location.origin}/api/spotify/oauth/callback`),
     copyNpUrl: () => copyText(`${location.origin}/api/media/now-playing`),
     copyBridgeCmd: () => copyText('node media-bridge.js'),
     npRefresh: async () => { await pollNowPlaying(); openSettingsModal(tab); },
@@ -492,6 +542,14 @@ async function openSettingsModal(tab = 'integrations') {
     exportJson, exportCsv, webhooks: openWebhookGuide
   };
   root.querySelectorAll('[data-s]').forEach(b => { const fn = on[b.dataset.s]; if (fn) b.onclick = act(fn); });
+  root.querySelectorAll('[data-pat-id]').forEach(b => b.onclick = () => {
+    const id = b.dataset.patId;
+    window.ParticleClouds?.setPattern?.(id);
+    fb('tap');
+    root.querySelectorAll('[data-pat-id]').forEach(x => x.classList.toggle('active', x.dataset.patId === id));
+    const p = PATTERNS.find(x => x.id === id);
+    if (p) toast(`Background: ${p.name}`);
+  });
   root.querySelectorAll('[data-theme-id]').forEach(b => b.onclick = () => {
     const t = applyTheme(b.dataset.themeId, true);
     fb('tap');
@@ -560,7 +618,7 @@ async function establishBackendSession(sessionObj) {
   return j;
 }
 
-async function startGoogleSignIn() {
+async function startGoogleSignIn({ forceConsent = false } = {}) {
   const btn = $('#googleSignInBtn'), lbl = $('#googleSignInLbl'), errEl = $('#authErr');
   if (errEl) errEl.textContent = '';
   fb('tap');
@@ -576,15 +634,13 @@ async function startGoogleSignIn() {
   if (btn) btn.disabled = true;
   if (lbl) lbl.textContent = 'Redirecting to Google…';
   const redirectTo = window.location.origin + (window.location.pathname === '/desk' ? '/desk' : '/');
+  const queryParams = forceConsent ? { access_type: 'offline', prompt: 'consent' } : { access_type: 'offline' };
   const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: {
       redirectTo,
       scopes: GOOGLE_OAUTH_SCOPES,
-      queryParams: {
-        access_type: 'offline',
-        prompt: 'consent'
-      }
+      queryParams
     }
   });
   if (error) {
@@ -627,6 +683,10 @@ function unlockDashboard({ justConnectedGoogle = false } = {}) {
   } else if (view === 'overview' || view === 'desk') {
     runGoogleSync({ silent: true });
   }
+  const sq = new URLSearchParams(location.search);
+  if (sq.get('spotify') === 'connected') { toast('Spotify connected! 🎵'); fb('check'); pollNowPlaying(); }
+  else if (sq.get('spotify_error')) { toast('Spotify error: ' + sq.get('spotify_error').replace(/_/g, ' ')); fb('error'); }
+  if (sq.get('spotify') || sq.get('spotify_error')) history.replaceState(null, '', location.pathname + location.hash);
 }
 
 // ---------- Navigation & Desk Mode ----------
