@@ -167,23 +167,27 @@ setInterval(updateLiveWidgets, 1000);
 
 const titles = { overview: 'Overview', planner: 'Planner', finance: 'Finance', habits: 'Habits', fitness: 'Fitness', desk: 'Desk Mode' };
 
-// ---------- shell, Google Sync, Backup & Webhooks ----------
+// ---------- shell, Google connection, Settings, Media ----------
 let syncInFlight = false;
+let sessionUser = null;
+let lastAuthStatus = { required: true, hasUsers: false, pinRequiredForSignup: true };
+let nowPlaying = null, npFetchedAt = 0, npTimer = null, npSig = '';
+let foodsCache = [], foodResults = [], selectedFood = null;
+
 function setSyncUi(state, msg) {
-  const btn = $('#syncBtn'), dot = $('#syncDot'), st = $('#syncStatusText');
+  const dot = $('#syncDot'), btn = $('#settingsBtn');
   if (btn) btn.classList.toggle('syncing', state === 'busy');
   if (dot) dot.className = 'sync-dot ' + (state === 'ok' ? 'ok' : state === 'err' ? 'err' : state === 'busy' ? 'busy' : '');
+  const st = $('#gStatusText');
   if (st && msg) st.textContent = msg;
 }
-async function loadSyncSettings() {
+async function refreshConnectionDot() {
   try {
     const s = await api('GET', '/api/settings');
-    $('#syncUrlInput').value = s.google_bridge_url || '';
-    $('#syncTokenInput').value = s.google_bridge_token || '';
-    if (s.last_google_sync) {
-      setSyncUi('ok', `Last synced ${fmtIso12(s.last_google_sync)}`);
-    }
-  } catch { /* ignore */ }
+    const connected = s.google_oauth_connected || s.google_bridge_url;
+    setSyncUi(connected ? 'ok' : '', connected && s.last_google_sync ? `Last synced ${fmtIso12(s.last_google_sync)}` : '');
+    return s;
+  } catch { return null; }
 }
 async function runGoogleSync({ silent = false } = {}) {
   if (syncInFlight) return;
@@ -195,72 +199,94 @@ async function runGoogleSync({ silent = false } = {}) {
     if (!silent) { fb('sync'); toast(`Synced ${r.eventsCount} events & ${r.tasksCount} tasks`); }
     if (view === 'overview' || view === 'planner' || view === 'desk') await render();
   } catch (e) {
-    setSyncUi('err', 'Sync failed');
-    if (!silent) { fb('error'); toast('Sync failed: ' + e.message); }
+    if (/not connected/i.test(e.message)) setSyncUi('', 'Not connected');
+    else setSyncUi('err', 'Sync failed');
+    if (!silent && !/not connected/i.test(e.message)) { fb('error'); toast('Sync failed: ' + e.message); }
+    else if (!silent) { fb('error'); toast(e.message); }
   } finally {
     syncInFlight = false;
   }
 }
 
-$('#syncBtn').onclick = e => {
-  e.stopPropagation();
-  const pop = $('#syncPopover');
-  const open = pop.hidden;
-  fb(open ? 'open' : 'close');
-  pop.hidden = !open;
-  $('#syncBtn').classList.toggle('open', open);
-  if (open) { loadSyncSettings(); syncFeedbackControls(); }
-};
-function syncFeedbackControls() {
-  const F = window.AionFeedback;
-  if (!F) return;
-  const st = $('#fbSoundToggle'), ht = $('#fbHapticsToggle'), vs = $('#fbVolumeSlider'), vv = $('#fbVolumeVal');
-  if (st) st.checked = F.soundEnabled;
-  if (ht) ht.checked = F.hapticsEnabled;
-  if (vs) vs.value = String(F.volume);
-  if (vv) vv.textContent = Math.round(F.volume * 100) + '%';
-}
-$('#fbSoundToggle')?.addEventListener('change', e => {
-  window.AionFeedback?.setSound(e.target.checked);
-  if (e.target.checked) fb('tap');
-});
-$('#fbHapticsToggle')?.addEventListener('change', e => {
-  window.AionFeedback?.setHaptics(e.target.checked);
-  if (e.target.checked) fb('tap');
-});
-$('#fbVolumeSlider')?.addEventListener('input', e => {
-  const v = Number(e.target.value);
-  window.AionFeedback?.setVolume(v);
-  const vv = $('#fbVolumeVal');
-  if (vv) vv.textContent = Math.round(v * 100) + '%';
-});
-$('#fbTestBtn')?.addEventListener('click', () => fb('check'));
-syncFeedbackControls();
-$('#syncPopover').onclick = e => e.stopPropagation();
-document.addEventListener('click', () => {
-  const pop = $('#syncPopover');
-  if (pop && !pop.hidden) { pop.hidden = true; $('#syncBtn').classList.remove('open'); }
-});
-$('#syncForm').addEventListener('submit', e => {
-  e.preventDefault();
-  act(async () => {
-    await api('PUT', '/api/settings', fd(e.currentTarget));
-    toast('Google Sync settings saved');
-    $('#syncPopover').hidden = true;
-    $('#syncBtn').classList.remove('open');
-    await runGoogleSync({ silent: false });
-  })();
-});
-$('#syncNowBtn').onclick = () => runGoogleSync({ silent: false });
-$('#logoutBtn').onclick = act(async () => {
-  await api('POST', '/api/auth/logout');
-  $('#syncPopover').hidden = true;
-  $('#syncBtn').classList.remove('open');
-  showLockScreen();
-  toast('AION locked');
-});
+// ---------- Now Playing (Apple Music / device media) ----------
+const fmtMMSS = sec => { const s = Math.max(0, Math.round(sec || 0)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+const safeUrl = u => (/^https:\/\//i.test(String(u || '')) ? String(u) : '');
+function npHas(np) { return Boolean(np && !np.idle && np.title); }
 
-// One-Tap Backup (JSON & CSV)
+function nowPlayingCard(np, span = 'span-6') {
+  const has = npHas(np), playing = has && np.is_playing;
+  const art = safeUrl(np?.artwork_url), am = safeUrl(np?.apple_music_url);
+  const pos = has ? Math.min(np.duration_sec || Infinity, (np.position_sec || 0)) : 0;
+  const pct = has && np.duration_sec ? Math.min(100, (pos / np.duration_sec) * 100) : 0;
+  return `<div class="glass card np-card ${span} ${playing ? 'playing' : ''}" id="npCard">
+    ${art ? `<div class="np-backdrop" style="background-image:url('${esc(art)}')"></div>` : ''}
+    <h2><span>Now Playing</span><span class="streak-badge">${esc(has ? (np.source || 'Apple Music') : 'Apple Music')}${has && !playing ? ' · Paused' : ''}</span></h2>
+    <div class="np-main">
+      <div class="np-art">${art ? `<img src="${esc(art)}" alt="" loading="lazy">` : '<span>♪</span>'}</div>
+      <div class="np-meta">
+        <div class="np-title">${has ? esc(np.title) : 'Nothing playing'}</div>
+        <div class="np-artist">${has ? esc([np.artist, np.album].filter(Boolean).join(' · ')) : 'Play something in Apple Music'}</div>
+        <div class="np-eq ${playing ? 'on' : ''}"><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
+    <div class="np-progress-wrap">
+      <span class="mono tnum" id="npElapsed">${fmtMMSS(pos)}</span>
+      <div class="bar np-progress"><div id="npBar" style="width:${pct}%"></div></div>
+      <span class="mono tnum" id="npDuration">${np?.duration_sec ? fmtMMSS(np.duration_sec) : '--:--'}</span>
+    </div>
+    <div class="np-controls">
+      ${has && np.controllable ? `<button type="button" class="btn sm" data-a="npPrev" aria-label="Previous">⏮</button><button type="button" class="btn sm primary" data-a="npToggle" aria-label="Play or pause">⏯</button><button type="button" class="btn sm" data-a="npNext" aria-label="Next">⏭</button>` : ''}
+      ${has && am ? `<a class="btn sm" href="${esc(am)}" target="_blank" rel="noopener">Open in Apple Music ↗</a>` : ''}
+      ${!has ? `<button type="button" class="btn sm" data-a="setupMedia">⚙ Setup Media</button>` : ''}
+    </div>
+  </div>`;
+}
+function updateTopMediaPill() {
+  const el = $('#topMediaPill');
+  if (!el) return;
+  const show = npHas(nowPlaying) && nowPlaying.is_playing;
+  el.hidden = !show;
+  if (show) el.innerHTML = `<span class="np-eq on mini"><i></i><i></i><i></i></span><span class="t">${esc(nowPlaying.title)}${nowPlaying.artist ? ' — ' + esc(nowPlaying.artist) : ''}</span>`;
+}
+function setNowPlaying(np) {
+  const sig = np ? `${np.title}|${np.artist}|${np.is_playing}|${np.artwork_url}|${np.controllable}` : '';
+  nowPlaying = np;
+  npFetchedAt = Date.now();
+  updateTopMediaPill();
+  if (view === 'desk' && sig !== npSig) {
+    const card = $('#npCard');
+    if (card) card.outerHTML = nowPlayingCard(np);
+  }
+  npSig = sig;
+}
+function updateNowPlayingLive() {
+  const np = nowPlaying;
+  if (!npHas(np)) return;
+  let pos = np.position_sec || 0;
+  if (np.is_playing) pos += (Date.now() - npFetchedAt) / 1000;
+  if (np.duration_sec) pos = Math.min(pos, np.duration_sec);
+  const el = $('#npElapsed'), bar = $('#npBar');
+  if (el) el.textContent = fmtMMSS(pos);
+  if (bar && np.duration_sec) bar.style.width = Math.min(100, (pos / np.duration_sec) * 100) + '%';
+}
+setInterval(updateNowPlayingLive, 1000);
+async function pollNowPlaying() {
+  if (document.hidden || document.body.classList.contains('locked')) return;
+  try { setNowPlaying(await api('GET', '/api/media/now-playing')); } catch { /* ignore */ }
+}
+function scheduleNpPoll() {
+  clearTimeout(npTimer);
+  const delay = (view === 'desk' || location.hostname === 'localhost') ? 4000 : 8000;
+  npTimer = setTimeout(async () => { await pollNowPlaying(); scheduleNpPoll(); }, delay);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollNowPlaying(); });
+async function mediaControl(action) {
+  fb('tap');
+  const np = await api('POST', '/api/media/control', { action });
+  setNowPlaying(np);
+}
+
+// ---------- Settings modal ----------
 function downloadBlob(filename, content, mime) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type: mime }));
@@ -268,13 +294,13 @@ function downloadBlob(filename, content, mime) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
-$('#exportJsonBtn').onclick = act(async () => {
+async function exportJson() {
   toast('Preparing JSON backup…');
   const dump = await api('GET', '/api/export');
   downloadBlob(`aion-backup-${TODAY()}.json`, JSON.stringify(dump, null, 2), 'application/json');
   toast('Downloaded JSON backup');
-});
-$('#exportCsvBtn').onclick = act(async () => {
+}
+async function exportCsv() {
   toast('Preparing CSV snapshot…');
   const d = await api('GET', '/api/export');
   const csvEsc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -283,22 +309,18 @@ $('#exportCsvBtn').onclick = act(async () => {
   for (const m of (d.calorie_logs || [])) rows.push(['meal', m.log_date, m.meal_name, m.calories + ' kcal', m.protein_g + 'g P', m.carbs_g + 'g C / ' + m.fat_g + 'g F', m.notes]);
   for (const w of (d.workout_logs || [])) rows.push(['workout', w.log_date, w.exercise, w.sets + 'x' + w.reps, w.weight_kg + ' kg', '', w.notes]);
   for (const tk of (d.tasks || [])) rows.push(['task', tk.date || '', tk.title, tk.priority, tk.done ? 'done' : 'open', tk.start || '', '']);
-  const csv = rows.map(r => r.map(csvEsc).join(',')).join('\r\n');
-  downloadBlob(`aion-snapshot-${TODAY()}.csv`, csv, 'text/csv;charset=utf-8');
+  downloadBlob(`aion-snapshot-${TODAY()}.csv`, rows.map(r => r.map(csvEsc).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
   toast('Downloaded CSV snapshot');
-});
-
-// In-App Quick Webhook Guide (never exposes real secret keys)
-$('#webhookGuideBtn').onclick = () => {
-  $('#syncPopover').hidden = true;
-  $('#syncBtn').classList.remove('open');
+}
+function openWebhookGuide() {
   const base = location.origin;
   const templates = [
     { name: 'Log Expense (EGP)', cmd: `curl -X POST "${base}/api/expenses" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"amount":85,"category":"Food","note":"Lunch"}'` },
     { name: 'Habit Check-In', cmd: `curl -X POST "${base}/api/habits/checkin" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"habit":"Gym","done":true}'` },
     { name: 'Log Meal / Calories', cmd: `curl -X POST "${base}/api/calories" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"meal_name":"Protein Shake","calories":420,"protein_g":40,"carbs_g":32,"fat_g":10}'` },
-    { name: 'Log Workout Set', cmd: `curl -X POST "${base}/api/workouts" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"exercise":"Incline DB Press","sets":4,"reps":10,"weight_kg":30}'` },
-    { name: 'Update Morning Brief', cmd: `curl -X PATCH "${base}/api/brief" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"headline":"Deep Focus Day","note":"Finish physics chapter before 17:00 Push session."}'` }
+    { name: 'Search Food Database', cmd: `curl "${base}/api/foods?q=chicken" -H "x-api-key: <YOUR_API_KEY>"` },
+    { name: 'Push Now Playing (Apple Music)', cmd: `curl -X POST "${base}/api/media/now-playing" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"title":"Song","artist":"Artist","album":"Album","duration_sec":215,"is_playing":true}'` },
+    { name: 'Update Morning Brief', cmd: `curl -X PATCH "${base}/api/brief" -H "Content-Type: application/json" -H "x-api-key: <YOUR_API_KEY>" -d '{"headline":"Deep Focus Day","note":"Finish physics chapter."}'` }
   ];
   modal(`<h2>⚡ API & Apple Shortcuts Guide</h2>
     <p class="muted" style="font-size:12.5px">Send header <code>x-api-key: &lt;YOUR_API_KEY&gt;</code> and <code>Content-Type: application/json</code> from Apple Shortcuts ("Get Contents of URL") or an external assistant.</p>
@@ -306,58 +328,246 @@ $('#webhookGuideBtn').onclick = () => {
       <div class="row between" style="margin-bottom:4px"><b style="font-size:12.5px">${esc(t.name)}</b><button type="button" class="btn sm" data-copy-idx="${i}">Copy</button></div>
       <pre>${esc(t.cmd)}</pre>
     </div>`).join('')}
-    <div class="row between"><span class="muted" style="font-size:11.5px">Full CRUD also available on /api/tasks, /api/countdowns, /api/bodyweight</span><button type="button" class="btn primary sm" id="cx">Done</button></div>`);
+    <div class="row between"><button type="button" class="btn sm" id="backSet">← Settings</button><button type="button" class="btn primary sm" id="cx">Done</button></div>`, 'settings-modal');
   $('#cx').onclick = closeModal;
+  $('#backSet').onclick = () => openSettingsModal('data');
   $('#modalBody').querySelectorAll('[data-copy-idx]').forEach(btn => {
-    btn.onclick = () => {
-      navigator.clipboard?.writeText(templates[+btn.dataset.copyIdx].cmd).then(() => toast('Copied to clipboard'));
-    };
+    btn.onclick = () => navigator.clipboard?.writeText(templates[+btn.dataset.copyIdx].cmd).then(() => toast('Copied to clipboard'));
   });
-};
+}
+const copyText = txt => navigator.clipboard?.writeText(txt).then(() => toast('Copied'));
 
-// ---------- Login Gate ----------
+const SETTINGS_TABS = [['integrations', 'Integrations'], ['account', 'Account'], ['prefs', 'Preferences'], ['data', 'Data & API']];
+
+async function settingsTabHtml(tab) {
+  if (tab === 'integrations') {
+    const s = await api('GET', '/api/settings');
+    const np = await api('GET', '/api/media/now-playing').catch(() => null);
+    const connected = s.google_oauth_connected, hasBridge = Boolean(s.google_bridge_url);
+    const clientReady = Boolean(s.google_client_id && s.has_google_client_secret);
+    const redirect = `${location.origin}/api/google/oauth/callback`;
+    return `
+    <div class="set-sec">
+      <div class="row between"><b>Google Calendar & Tasks</b><span class="streak-badge">${connected ? 'Connected' : hasBridge ? 'Bridge' : 'Not connected'}</span></div>
+      <p class="muted" id="gStatusText" style="font-size:12.5px">${connected ? `Signed in as ${esc(s.google_connected_email || 'Google account')}` : hasBridge ? 'Using the Apps Script bridge' : 'Connect to sync your calendar events and Google Tasks (two-way completion).'}${s.last_google_sync ? ` · Last synced ${fmtIso12(s.last_google_sync)}` : ''}</p>
+      <div class="row wrap" style="gap:8px">
+        ${connected ? `<button type="button" class="btn sm primary" data-s="gsync">↻ Sync Now</button><button type="button" class="btn sm" data-s="gdisc">Disconnect</button>` : ''}
+        ${!connected && clientReady ? `<a class="btn sm primary" href="/api/google/oauth/start">🔗 Connect Google Account</a>` : ''}
+        ${!connected && hasBridge ? `<button type="button" class="btn sm" data-s="gsync">↻ Sync via Bridge</button>` : ''}
+      </div>
+      ${connected ? '' : `<details class="set-det" ${clientReady ? '' : 'open'}>
+        <summary>One-time Google setup</summary>
+        <ol class="muted" style="font-size:12px;padding-left:18px;margin:8px 0">
+          <li>Google Cloud Console → APIs & Services → enable <b>Google Calendar API</b> and <b>Google Tasks API</b>.</li>
+          <li>Credentials → Create OAuth client ID → <b>Web application</b>.</li>
+          <li>Add this Authorized redirect URI: <code>${esc(redirect)}</code> <button type="button" class="btn sm" data-s="copyRedirect">Copy</button></li>
+          <li>Paste the Client ID and Secret below, then press Connect.</li>
+        </ol>
+        <form id="gOauthForm" class="stack" style="gap:8px">
+          <input name="google_client_id" placeholder="Client ID" value="${esc(s.google_client_id || '')}" autocomplete="off">
+          <input name="google_client_secret" type="password" placeholder="${s.has_google_client_secret ? '•••••••• saved (leave blank to keep)' : 'Client Secret'}" autocomplete="off">
+          <button class="btn sm primary">Save</button>
+        </form>
+      </details>`}
+      <details class="set-det"><summary>Advanced: Apps Script bridge</summary>
+        <form id="gBridgeForm" class="stack" style="gap:8px;margin-top:8px">
+          <input name="google_bridge_url" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(s.google_bridge_url || '')}">
+          <input name="google_bridge_token" type="password" placeholder="${s.has_bridge_token ? '•••••••• saved (leave blank to keep)' : 'Bridge token'}" autocomplete="off">
+          <button class="btn sm">Save bridge</button>
+        </form>
+      </details>
+    </div>
+    <div class="set-sec">
+      <div class="row between"><b>Apple Music & Device Media</b><button type="button" class="btn sm" data-s="npRefresh">↻ Refresh</button></div>
+      <p class="muted" style="font-size:12.5px" id="npSettingsLine">${npHas(np) ? `${np.is_playing ? '▶' : '⏸'} ${esc(np.title)}${np.artist ? ' — ' + esc(np.artist) : ''} <span class="muted">(${esc(np.source || '')})</span>` : 'Nothing detected yet. Pick one of the options below.'}</p>
+      <form id="mediaForm" class="stack" style="gap:8px">
+        <label class="pop-lbl">ListenBrainz username (free, auto-detects Apple Music scrobbles)<input name="listenbrainz_user" value="${esc(s.listenbrainz_user || '')}" placeholder="username" autocomplete="off"></label>
+        <div class="row-2" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <label class="pop-lbl">Last.fm username<input name="lastfm_user" value="${esc(s.lastfm_user || '')}" autocomplete="off"></label>
+          <label class="pop-lbl">Last.fm API key<input name="lastfm_api_key" type="password" placeholder="${s.has_lastfm_api_key ? '•••• saved' : 'optional'}" autocomplete="off"></label>
+        </div>
+        <button class="btn sm primary">Save media sources</button>
+      </form>
+      <details class="set-det"><summary>📱 iPhone Apple Music Shortcut</summary>
+        <ol class="muted" style="font-size:12px;padding-left:18px;margin:8px 0">
+          <li>Shortcuts → new shortcut → <b>Get Current Song</b>.</li>
+          <li>Add <b>Get Contents of URL</b> → Method <b>POST</b> → JSON body with <code>title</code>, <code>artist</code>, <code>album</code> and <code>duration_sec</code> from the song.</li>
+          <li>Add header <code>x-api-key</code> with your API key.</li>
+          <li>Run it from your Home Screen, or as an Automation when the Music app opens.</li>
+        </ol>
+        <div class="row between"><code style="font-size:11px;word-break:break-all">POST ${esc(location.origin)}/api/media/now-playing</code><button type="button" class="btn sm" data-s="copyNpUrl">Copy</button></div>
+        <p class="muted" style="font-size:11.5px;margin-top:6px">iOS can't push continuously, so for hands-free updates use a ListenBrainz/Last.fm scrobbler app that supports Apple Music.</p>
+      </details>
+      <details class="set-det"><summary>🖥 Windows live bridge (PC Apple Music)</summary>
+        <p class="muted" style="font-size:12px;margin:8px 0">Keep this running on your PC and your live site (including iPhone/iPad) shows what plays in Apple Music:</p>
+        <div class="row between"><code style="font-size:11.5px">node media-bridge.js</code><button type="button" class="btn sm" data-s="copyBridgeCmd">Copy</button></div>
+        <p class="muted" style="font-size:11.5px;margin-top:6px">Running AION locally (<code>node server.js</code>) also reads your PC media directly and enables ⏮ ⏯ ⏭ controls.</p>
+      </details>
+    </div>`;
+  }
+  if (tab === 'account') {
+    const u = sessionUser;
+    const pin = u && !u.email;
+    return `<div class="set-sec">
+      <b>Signed in</b>
+      <p style="margin:6px 0">${u ? (u.email ? `${esc(u.name || 'Account')} <span class="muted">· ${esc(u.email)}</span>` : 'Owner session (PIN)') : 'Authenticated with API key or open workspace'}</p>
+      <div class="row wrap" style="gap:8px">
+        ${(pin || !u) ? `<button type="button" class="btn sm primary" data-s="createAcct">Create email / password account</button>` : ''}
+        <button type="button" class="btn sm" data-s="logout">🔒 Sign out / Lock AION</button>
+      </div>
+    </div>`;
+  }
+  if (tab === 'prefs') {
+    const F = window.AionFeedback || {};
+    const theme = (() => { try { return localStorage.getItem('aion_theme') || 'obsidian-glass'; } catch { return 'obsidian-glass'; } })();
+    return `<div class="set-sec">
+      <div class="row between"><b>Sound & Haptics</b><button type="button" class="btn sm" id="fbTestBtn">♪ Test</button></div>
+      <label class="toggle-row"><span>Sound effects</span><input type="checkbox" class="switch" id="fbSoundToggle" ${F.soundEnabled ? 'checked' : ''}></label>
+      <label class="toggle-row"><span>Haptics / vibration</span><input type="checkbox" class="switch" id="fbHapticsToggle" ${F.hapticsEnabled ? 'checked' : ''}></label>
+      <div class="row between" style="gap:10px"><span class="muted" style="font-size:12px">Volume</span>
+        <input type="range" id="fbVolumeSlider" min="0" max="1" step="0.05" value="${F.volume ?? 0.2}" style="flex:1;padding:0;background:none;border:0;box-shadow:none">
+        <span class="mono tnum muted" id="fbVolumeVal" style="font-size:11.5px;width:34px;text-align:right">${Math.round((F.volume ?? 0.2) * 100)}%</span></div>
+    </div>
+    <div class="set-sec"><b>Targets & Budget</b>
+      <div class="row wrap" style="gap:8px;margin-top:8px"><button type="button" class="btn sm" data-s="targets">Daily nutrition targets</button><button type="button" class="btn sm" data-s="budget">Monthly budget & savings</button></div>
+    </div>
+    <div class="set-sec"><b>Appearance</b>
+      <p class="muted" style="font-size:12.5px;margin-top:6px">Active theme: <b>${esc(theme === 'obsidian-glass' ? 'Obsidian Liquid Glass' : theme)}</b>. More theme packs are coming in the design phase.</p>
+    </div>`;
+  }
+  const ov = await api('GET', '/api/overview').catch(() => ({}));
+  return `<div class="set-sec"><b>Storage</b>
+      <p class="muted" style="font-size:12.5px;margin-top:6px">Supabase · ${ov.sqlUpgradeAvailable ? 'Active (auto-fallback storage for newer tables — optionally run <code>schema.sql</code> in the Supabase SQL editor for dedicated tables)' : 'All tables active'}</p></div>
+    <div class="set-sec"><b>Backup & API</b>
+      <div class="row wrap" style="gap:8px;margin-top:8px"><button type="button" class="btn sm" data-s="exportJson">⬇ JSON</button><button type="button" class="btn sm" data-s="exportCsv">⬇ CSV</button><button type="button" class="btn sm" data-s="webhooks">⚡ API & Shortcuts guide</button></div>
+    </div>`;
+}
+
+async function openSettingsModal(tab = 'integrations') {
+  const body = await settingsTabHtml(tab).catch(e => `<div class="empty">${esc(e.message)}</div>`);
+  modal(`<div class="row between"><h2 style="margin:0">⚙ Settings</h2><button type="button" class="btn sm ghost" id="cx" aria-label="Close">✕</button></div>
+    <div class="set-tabs">${SETTINGS_TABS.map(([k, l]) => `<button type="button" class="${k === tab ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+    <div class="set-body">${body}</div>`, 'settings-modal');
+  const root = $('#modalBody');
+  $('#cx').onclick = closeModal;
+  root.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { fb('tap'); openSettingsModal(b.dataset.tab); });
+  const saveForm = (sel, msg) => {
+    const f = root.querySelector(sel);
+    if (f) f.onsubmit = act(async e => { e.preventDefault(); await api('PUT', '/api/settings', fd(f)); fb('check'); toast(msg); openSettingsModal(tab); });
+  };
+  saveForm('#gOauthForm', 'Google credentials saved');
+  saveForm('#gBridgeForm', 'Bridge saved');
+  saveForm('#mediaForm', 'Media sources saved');
+  const on = {
+    gsync: () => runGoogleSync({ silent: false }),
+    gdisc: async () => { await api('POST', '/api/google/disconnect'); toast('Google disconnected'); refreshConnectionDot(); openSettingsModal(tab); },
+    copyRedirect: () => copyText(`${location.origin}/api/google/oauth/callback`),
+    copyNpUrl: () => copyText(`${location.origin}/api/media/now-playing`),
+    copyBridgeCmd: () => copyText('node media-bridge.js'),
+    npRefresh: async () => { await pollNowPlaying(); openSettingsModal(tab); },
+    logout: async () => { await api('POST', '/api/auth/logout'); sessionUser = null; closeModal(); showLockScreen(); toast('AION locked'); },
+    createAcct: () => openCreateAccountModal(),
+    targets: () => editFitTargets(),
+    budget: () => editGoal(),
+    exportJson, exportCsv, webhooks: openWebhookGuide
+  };
+  root.querySelectorAll('[data-s]').forEach(b => { const fn = on[b.dataset.s]; if (fn) b.onclick = act(fn); });
+  const F = window.AionFeedback;
+  $('#fbSoundToggle')?.addEventListener('change', e => { F?.setSound(e.target.checked); if (e.target.checked) fb('tap'); });
+  $('#fbHapticsToggle')?.addEventListener('change', e => { F?.setHaptics(e.target.checked); if (e.target.checked) fb('tap'); });
+  $('#fbVolumeSlider')?.addEventListener('input', e => { const v = Number(e.target.value); F?.setVolume(v); const vv = $('#fbVolumeVal'); if (vv) vv.textContent = Math.round(v * 100) + '%'; });
+  $('#fbTestBtn')?.addEventListener('click', () => fb('check'));
+}
+function openCreateAccountModal() {
+  modal(`<h2>Create account</h2><form id="acctF" style="display:contents">
+    <label>Name<input name="name" autocomplete="name"></label>
+    <label>Email<input name="email" type="email" required autocomplete="email"></label>
+    <label>Password (min 6)<input name="password" type="password" minlength="6" required autocomplete="new-password"></label>
+    <div class="row between"><button type="button" class="btn" id="cx">Cancel</button><button class="btn primary">Create account</button></div></form>`);
+  $('#cx').onclick = () => openSettingsModal('account');
+  $('#acctF').onsubmit = act(async e => {
+    e.preventDefault();
+    const j = await api('POST', '/api/auth/signup', fd(e.target));
+    sessionUser = j.user || null;
+    fb('check'); toast('Account created');
+    openSettingsModal('account');
+  });
+}
+$('#settingsBtn').onclick = () => { fb('open'); openSettingsModal(); };
+$('#mobSettingsBtn')?.addEventListener('click', () => { fb('open'); openSettingsModal(); });
+$('#mobDeskBtn')?.addEventListener('click', () => { fb('tap'); $('#deskBtn').click(); });
+$('#topMediaPill')?.addEventListener('click', () => { fb('tap'); go('desk'); });
+
+// ---------- Login Gate (Sign in / Create account / Quick PIN) ----------
+function setAuthMode(mode) {
+  document.querySelectorAll('.auth-tabs button').forEach(b => b.classList.toggle('active', b.dataset.authTab === (mode === 'signup' ? 'signup' : 'login')));
+  $('#authForm').hidden = mode !== 'login';
+  $('#signupForm').hidden = mode !== 'signup';
+  $('#pinForm').hidden = mode !== 'pin';
+  $('#authPinToggle').hidden = mode === 'signup';
+  $('#authPinToggle').textContent = mode === 'pin' ? 'Use email & password' : 'Quick PIN unlock';
+  $('#authErr').textContent = '';
+  const first = (mode === 'login' ? $('#authEmail') : mode === 'signup' ? $('#signupName') : $('#authPass'));
+  if (first) setTimeout(() => first.focus(), 40);
+}
 function showLockScreen() {
   document.body.classList.add('locked');
   $('#authGate').hidden = false;
-  $('#authErr').textContent = '';
-  const inp = $('#authPass');
-  if (inp) { inp.value = ''; setTimeout(() => inp.focus(), 40); }
+  $('#signupPinWrap').hidden = !lastAuthStatus.pinRequiredForSignup;
+  setAuthMode(lastAuthStatus.hasUsers ? 'login' : 'pin');
+  clearTimeout(npTimer);
 }
 function unlockDashboard() {
   document.body.classList.remove('locked');
   $('#authGate').hidden = true;
   render();
-  loadSyncSettings();
+  refreshConnectionDot();
+  pollNowPlaying();
+  scheduleNpPoll();
   if (view === 'overview' || view === 'desk') runGoogleSync({ silent: true });
+  const q = new URLSearchParams(location.search);
+  if (q.get('google') === 'connected') { toast('Google account connected! Syncing…'); fb('check'); setTimeout(() => runGoogleSync({ silent: false }), 600); }
+  else if (q.get('google_error')) { toast('Google connection failed: ' + q.get('google_error').replace(/_/g, ' ')); fb('error'); }
+  if (q.get('google') || q.get('google_error')) history.replaceState(null, '', location.pathname + location.hash);
 }
-$('#authForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  const btn = $('#authBtn'), errEl = $('#authErr'), card = $('#authCard');
-  const password = $('#authPass').value;
-  btn.disabled = true; btn.textContent = 'Unlocking…'; errEl.textContent = '';
-  try {
-    const r = await fetch('/api/auth/login', {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password })
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) {
+document.querySelectorAll('.auth-tabs button').forEach(b => b.onclick = () => { fb('tap'); setAuthMode(b.dataset.authTab); });
+$('#authPinToggle').onclick = () => { fb('tap'); setAuthMode($('#pinForm').hidden ? 'pin' : 'login'); };
+
+function authSubmit(formEl, btnEl, label, endpoint, bodyFn) {
+  formEl.addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = $('#authErr'), card = $('#authCard');
+    btnEl.disabled = true; btnEl.textContent = 'Please wait…'; errEl.textContent = '';
+    try {
+      const r = await fetch(endpoint, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyFn())
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        fb('error');
+        errEl.textContent = j.error || 'Something went wrong';
+        card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+        return;
+      }
+      fb('check');
+      sessionUser = j.user || null;
+      lastAuthStatus.hasUsers = lastAuthStatus.hasUsers || Boolean(j.user && j.user.email);
+      unlockDashboard();
+    } catch {
       fb('error');
-      errEl.textContent = j.error || 'Incorrect password';
-      card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
-      $('#authPass').select();
-      return;
+      errEl.textContent = 'Connection error — please try again';
+    } finally {
+      btnEl.disabled = false; btnEl.textContent = label;
     }
-    fb('check');
-    unlockDashboard();
-  } catch {
-    fb('error');
-    errEl.textContent = 'Connection error — please try again';
-  } finally {
-    btn.disabled = false; btn.textContent = 'Unlock AION';
-  }
-});
+  });
+}
+authSubmit($('#authForm'), $('#authBtn'), 'Sign in', '/api/auth/login', () => ({ email: $('#authEmail').value, password: $('#authEmailPass').value }));
+authSubmit($('#pinForm'), $('#pinBtn'), 'Unlock AION', '/api/auth/login', () => ({ password: $('#authPass').value }));
+authSubmit($('#signupForm'), $('#signupBtn'), 'Create account', '/api/auth/signup', () => ({
+  name: $('#signupName').value, email: $('#signupEmail').value, password: $('#signupPass').value, workspacePin: $('#signupPin').value
+}));
 
 // ---------- Navigation & Desk Mode ----------
 function updateNavIndicator() {
@@ -406,7 +616,13 @@ async function render() {
   catch (e) { $('#view').innerHTML = `<div class="glass empty">${esc(e.message)}</div>`; }
 }
 
-function modal(html) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; fb('open'); }
+function modal(html, cls = '') {
+  const b = $('#modalBody');
+  b.className = 'modal glass' + (cls ? ' ' + cls : '');
+  b.innerHTML = html;
+  $('#modal').hidden = false;
+  fb('open');
+}
 const closeModal = () => { if (!$('#modal').hidden) fb('close'); $('#modal').hidden = true; };
 $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
 
@@ -811,6 +1027,7 @@ const views = {
   async overview() {
     const o = await api('GET', '/api/overview'), f = o.finance, fit = o.fitness || { calories: 0, calorie_target: 2400, protein_g: 0, protein_target: 160, today_workouts: [] };
     todayScheduleCache = o.schedule; focusCache = o.focus; focusStatsCache = o.focus_stats || focusStatsCache;
+    if (o.now_playing) setNowPlaying(o.now_playing);
     const done = o.habits.filter(h => h.doneToday).length, best = Math.max(0, ...o.habits.map(h => h.current));
     const schedInfo = computeNextScheduleEvent(o.schedule);
     const sortedSched = [...o.schedule].sort((a, b) => (a.done - b.done) || String(a.start || '99:99').localeCompare(String(b.start || '99:99')));
@@ -896,6 +1113,7 @@ const views = {
   async desk() {
     const o = await api('GET', '/api/overview');
     todayScheduleCache = o.schedule; focusCache = o.focus; focusStatsCache = o.focus_stats || focusStatsCache;
+    if (o.now_playing) { nowPlaying = o.now_playing; npFetchedAt = Date.now(); npSig = `${nowPlaying.title}|${nowPlaying.artist}|${nowPlaying.is_playing}|${nowPlaying.artwork_url}|${nowPlaying.controllable}`; updateTopMediaPill(); }
     const schedInfo = computeNextScheduleEvent(o.schedule);
     const fit = o.fitness || { calories: 0, calorie_target: 2400, protein_g: 0, protein_target: 160 };
     const now = new Date();
@@ -912,11 +1130,12 @@ const views = {
         </div>
       </div>
       <div class="desk-grid">
-        <div class="glass card span-4">
+        ${nowPlayingCard(nowPlaying, 'span-6')}
+        <div class="glass card span-6">
           <h2>Study Focus Timer</h2>
           ${focusTimerWidget(o.schedule, o.focus, o.focus_stats)}
         </div>
-        <div class="glass card span-4">
+        <div class="glass card span-7">
           <h2>Today's Top 3 Focus</h2>
           <div class="list">${o.focus.length ? o.focus.map(t => `<div class="item">
             <button class="chk" data-a="toggle" data-id="${t.id}" aria-label="Complete"></button>
@@ -924,7 +1143,7 @@ const views = {
             <span class="tag ${t.priority}">${t.priority}</span>
           </div>`).join('') : '<div class="empty">All clear 🎉</div>'}</div>
         </div>
-        <div class="glass card span-4">
+        <div class="glass card span-5">
           <h2>Calories & Protein</h2>
           ${nutritionRing(fit)}
         </div>
@@ -1002,8 +1221,7 @@ const views = {
     }
     const exPts = Object.entries(exMap).sort((a, b) => a[0].localeCompare(b[0])).map(([date, value]) => ({ date, value }));
 
-    return `${s.schemaPending ? `<div class="schema-banner">Some new Fitness tables aren't in Supabase yet. Re-run <code>schema.sql</code> in your Supabase SQL Editor to activate presets, templates, bodyweight, meals, and workouts.</div>` : ''}
-    <div class="row" style="margin-bottom:16px">
+    return `<div class="row" style="margin-bottom:16px">
       <button class="btn sm" data-a="fitday" data-n="-1">‹</button>
       <input type="date" id="fitdate" value="${fitDate}">
       <button class="btn sm" data-a="fitday" data-n="1">›</button>
@@ -1029,11 +1247,17 @@ const views = {
         </div>
       </div>
 
-      <!-- Log Meal + Saved Meal Presets -->
+      <!-- Log Meal + Food Database + Saved Meal Presets -->
       <div class="glass card span-6">
-        <h2>Log Meal & Presets</h2>
+        <h2><span>Log Meal & Food DB</span><button type="button" class="btn sm ghost" data-a="addFood">+ Custom Food</button></h2>
+        <div class="food-search-box">
+          <input type="search" id="foodSearchInput" placeholder="Search 80+ foods (chicken, koshary, eggs, whey…)" autocomplete="off">
+          <button type="button" class="btn sm" id="foodOnlineBtn" title="Search OpenFoodFacts online">🌐 Online</button>
+        </div>
+        <div class="food-results" id="foodResults" hidden></div>
+        <div class="food-portion" id="foodPortionBar" hidden></div>
         ${(s.presets || []).length ? `<div class="chip-row" style="margin-bottom:10px">${s.presets.map(p => `<span class="preset-chip" data-a="usePreset" data-id="${p.id}" title="Tap to log ${esc(p.name)}">${esc(p.name)} <span class="muted mono">${Math.round(p.calories)}</span><span class="x" data-a="delPreset" data-id="${p.id}" title="Delete preset">✕</span></span>`).join('')}</div>` : ''}
-        <form class="stack" data-form="calorie">
+        <form class="stack" data-form="calorie" id="calorieForm">
           <div class="row-2">
             <input name="meal_name" type="text" placeholder="Meal (e.g. Chicken & Rice)" required>
             <input name="calories" type="number" min="0" step="1" placeholder="Calories (kcal)" required>
@@ -1166,11 +1390,125 @@ function bind() {
     else if (a === 'preset') pomoSetPreset(+b.dataset.m);
     else if (a === 'pomoToggle') pomoToggle();
     else if (a === 'pomoReset') pomoReset();
+    else if (a === 'npPrev') await mediaControl('prev');
+    else if (a === 'npToggle') await mediaControl('play_pause');
+    else if (a === 'npNext') await mediaControl('next');
+    else if (a === 'setupMedia') openSettingsModal('integrations');
+    else if (a === 'addFood') openAddFoodModal();
+    else if (a === 'pickFood') selectFoodItem(b.dataset.fid);
+    else if (a === 'foodMult') applyFoodMultiplier(+b.dataset.m);
+    else if (a === 'quickLogFood') await quickLogSelectedFood();
+    else if (a === 'delCustomFood') { e.stopPropagation(); await api('DELETE', '/api/foods/' + encodeURIComponent(b.dataset.fid)); foodsCache = []; toast('Custom food removed'); runFoodSearch(false); }
   });
   const pd = $('#pdate'); if (pd) pd.onchange = () => { plannerDate = pd.value || TODAY(); render(); };
   const fm = $('#fmonth'); if (fm) fm.onchange = () => { finMonth = fm.value || finMonth; render(); };
   const fdEl = $('#fitdate'); if (fdEl) fdEl.onchange = () => { fitDate = fdEl.value || TODAY(); render(); };
   const exSel = $('#exTrendSel'); if (exSel) exSel.onchange = () => { selectedExercise = exSel.value; render(); };
+  const fSearch = $('#foodSearchInput');
+  if (fSearch) {
+    ensureFoodsLoaded();
+    fSearch.oninput = () => runFoodSearch(false);
+    $('#foodOnlineBtn')?.addEventListener('click', () => runFoodSearch(true));
+  }
+}
+
+// ---------- Food Database search & portion helper ----------
+async function ensureFoodsLoaded() {
+  if (foodsCache.length) return foodsCache;
+  const builtin = (window.AION_FOOD_CATALOG || []).map((r, i) => ({ ...r, id: 'cat_' + i, is_custom: false }));
+  try { foodsCache = await api('GET', '/api/foods'); }
+  catch { foodsCache = builtin; }
+  return foodsCache;
+}
+async function runFoodSearch(online = false) {
+  const inp = $('#foodSearchInput'), box = $('#foodResults');
+  if (!inp || !box) return;
+  const q = inp.value.trim();
+  if (!q) { box.hidden = true; foodResults = []; return; }
+  if (online) {
+    box.hidden = false;
+    box.innerHTML = '<div class="muted" style="padding:8px;font-size:12px">Searching OpenFoodFacts…</div>';
+    try { foodResults = await api('GET', '/api/foods?online=1&q=' + encodeURIComponent(q)); }
+    catch { foodResults = []; }
+  } else {
+    const list = foodsCache.length ? foodsCache : (window.AION_FOOD_CATALOG || []).map((r, i) => ({ ...r, id: 'cat_' + i, is_custom: false }));
+    const toks = q.toLowerCase().split(/\s+/).filter(Boolean);
+    foodResults = list.filter(f => {
+      const hay = `${f.name} ${f.category}`.toLowerCase();
+      return toks.every(t => hay.includes(t));
+    }).slice(0, 12);
+  }
+  box.hidden = false;
+  box.innerHTML = foodResults.length
+    ? foodResults.map(f => `<div class="food-row" data-a="pickFood" data-fid="${esc(f.id)}">
+        <div style="min-width:0"><div class="t"><b>${esc(f.name)}</b> <span class="muted" style="font-size:11px">· ${esc(f.serving_label || '100g')}</span></div>
+        <div class="muted mono tnum" style="font-size:11px">${Math.round(f.calories)} kcal · P ${Math.round(f.protein_g)}g · C ${Math.round(f.carbs_g)}g · F ${Math.round(f.fat_g)}g</div></div>
+        <div class="row" style="gap:4px">${f.is_custom ? `<button type="button" class="btn sm ghost" data-a="delCustomFood" data-fid="${esc(f.id)}" title="Delete custom food">✕</button>` : ''}<span class="tag low">${esc(f.is_online ? 'Web' : f.category)}</span></div>
+      </div>`).join('')
+    : '<div class="muted" style="padding:10px;font-size:12px;text-align:center">No local match — try 🌐 Online or + Custom Food</div>';
+}
+function selectFoodItem(fid) {
+  const f = foodResults.find(x => String(x.id) === String(fid));
+  if (!f) return;
+  selectedFood = { ...f, mult: 1 };
+  $('#foodResults').hidden = true;
+  fb('tap');
+  applyFoodMultiplier(1);
+}
+function applyFoodMultiplier(m) {
+  if (!selectedFood) return;
+  selectedFood.mult = Math.max(0.25, Number(m) || 1);
+  const f = selectedFood, k = f.mult;
+  const form = $('#calorieForm');
+  if (form) {
+    form.querySelector('[name="meal_name"]').value = k === 1 ? f.name : `${f.name} (${k}× ${f.serving_label || 'serving'})`;
+    form.querySelector('[name="calories"]').value = Math.round(f.calories * k);
+    form.querySelector('[name="protein_g"]').value = +(f.protein_g * k).toFixed(1);
+    form.querySelector('[name="carbs_g"]').value = +(f.carbs_g * k).toFixed(1);
+    form.querySelector('[name="fat_g"]').value = +(f.fat_g * k).toFixed(1);
+  }
+  const bar = $('#foodPortionBar');
+  if (bar) {
+    bar.hidden = false;
+    bar.innerHTML = `<div class="row between wrap" style="gap:6px">
+      <span style="font-size:12px"><b>${esc(f.name)}</b> <span class="muted">(${esc(f.serving_label || '100g')})</span></span>
+      <div class="row" style="gap:4px;flex-wrap:wrap">
+        ${[0.5, 1, 1.5, 2].map(v => `<button type="button" class="btn sm ${k === v ? 'active-pill' : ''}" data-a="foodMult" data-m="${v}">${v}×</button>`).join('')}
+        <button type="button" class="btn sm primary" data-a="quickLogFood">+ Log</button>
+      </div>
+    </div>`;
+  }
+}
+async function quickLogSelectedFood() {
+  const form = $('#calorieForm');
+  if (!form) return;
+  const d = fd(form);
+  await api('POST', '/api/calories', { ...d, log_date: fitDate });
+  selectedFood = null;
+  fb('log');
+  toast(`Logged ${d.meal_name}`);
+  render();
+}
+function openAddFoodModal() {
+  modal(`<h2>+ Add Custom Food</h2><form id="afForm" style="display:contents">
+    <label>Food Name<input name="name" placeholder="e.g. Homemade Protein Oats" required></label>
+    <div class="row"><label style="flex:1">Category<input name="category" value="Custom" placeholder="Protein, Egyptian, Snack…"></label>
+    <label style="flex:1">Serving<input name="serving_label" value="1 serving" placeholder="100g / 1 scoop"></label></div>
+    <div class="row"><label style="flex:1">Calories<input name="calories" type="number" min="0" required></label>
+    <label style="flex:1">Protein (g)<input name="protein_g" type="number" min="0" step="0.5" value="0"></label></div>
+    <div class="row"><label style="flex:1">Carbs (g)<input name="carbs_g" type="number" min="0" step="0.5" value="0"></label>
+    <label style="flex:1">Fat (g)<input name="fat_g" type="number" min="0" step="0.5" value="0"></label></div>
+    <div class="row between"><button type="button" class="btn" id="cx">Cancel</button><button class="btn primary">Save to Food DB</button></div></form>`);
+  $('#cx').onclick = closeModal;
+  $('#afForm').onsubmit = act(async e => {
+    e.preventDefault();
+    const saved = await api('POST', '/api/foods', fd(e.target));
+    foodsCache = [];
+    await ensureFoodsLoaded();
+    closeModal();
+    fb('log');
+    toast(`Saved ${saved.name} to Food DB`);
+  });
 }
 
 // ---------- modals ----------
@@ -1340,9 +1678,15 @@ if (location.pathname === '/desk') view = 'desk';
 else { const h = location.hash.slice(1); if (titles[h]) view = h; }
 document.body.dataset.view = view === 'desk' ? 'overview' : view;
 window.ParticleClouds?.setTheme(view === 'desk' ? 'overview' : view);
+try {
+  const savedTheme = localStorage.getItem('aion_theme');
+  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+} catch { /* ignore */ }
 (async function boot() {
   try {
     const st = await fetch('/api/auth/status', { credentials: 'same-origin' }).then(r => r.json());
+    lastAuthStatus = st;
+    sessionUser = st.user || null;
     if (st.authenticated || !st.required) unlockDashboard();
     else showLockScreen();
   } catch {
