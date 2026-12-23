@@ -13,8 +13,30 @@ const DEFAULTS = {
   daily_protein_target: '160',
   daily_brief: '',
   google_bridge_url: '',
-  google_bridge_token: ''
+  google_bridge_token: '',
+  google_client_id: '',
+  listenbrainz_user: '',
+  lastfm_user: '',
+  media_source_pref: 'auto'
 };
+
+// Settings keys that must never be sent to the browser or into backups
+const HIDDEN_SETTINGS = new Set(['google_bridge_token', 'google_client_secret', 'lastfm_api_key']);
+const SECRET_INPUTS = new Set(['google_bridge_token', 'google_client_secret', 'lastfm_api_key']);
+function publicSettings(raw) {
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k.startsWith('kv_table:') || k.startsWith('google_oauth_') || k.startsWith('__') || HIDDEN_SETTINGS.has(k)) continue;
+    if (k.startsWith('media_') && k !== 'media_source_pref') continue;
+    out[k] = v;
+  }
+  out.google_oauth_connected = Boolean(raw.google_oauth_refresh_token);
+  out.google_connected_email = raw.google_oauth_email || '';
+  out.has_google_client_secret = Boolean(raw.google_client_secret);
+  out.has_lastfm_api_key = Boolean(raw.lastfm_api_key);
+  out.has_bridge_token = Boolean(raw.google_bridge_token);
+  return out;
+}
 
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -64,8 +86,8 @@ function createDb(envOrFn) {
   }
 
   // ---- settings & brief ----
-  async function getSettings() {
-    const rows = await sb('GET', 'settings', { query: 'select=key,value' });
+  async function getSettingsRaw() {
+    const rows = await sb('GET', 'settings', { query: 'select=key,value&key=not.like.kv_table:*' });
     const map = { ...DEFAULTS };
     for (const r of (rows || [])) map[r.key] = r.value;
     map.savings_current = map.savings_starting ?? map.savings_current ?? '0';
@@ -73,15 +95,21 @@ function createDb(envOrFn) {
     return map;
   }
 
+  async function getSettings() {
+    return publicSettings(await getSettingsRaw());
+  }
+
   async function updateSettings(b) {
     const allowed = [
       'savings_goal_name', 'savings_goal', 'monthly_budget', 'savings_current', 'savings_starting',
       'daily_calorie_target', 'daily_protein_target', 'daily_brief',
-      'google_bridge_url', 'google_bridge_token', 'currency'
+      'google_bridge_url', 'google_bridge_token', 'currency',
+      'google_client_id', 'google_client_secret', 'listenbrainz_user', 'lastfm_user', 'lastfm_api_key', 'media_source_pref'
     ];
     const rows = [];
     for (const k of allowed) {
       if (b[k] !== undefined) {
+        if (SECRET_INPUTS.has(k) && String(b[k]).trim() === '') continue; // blank secret = keep existing
         const dbKey = k === 'savings_current' ? 'savings_starting' : k;
         const val = typeof b[k] === 'object' && b[k] !== null ? JSON.stringify(b[k]) : String(b[k]);
         rows.push({ key: dbKey, value: val });
@@ -206,7 +234,19 @@ function createDb(envOrFn) {
 
   async function completeGoogleTask(t) {
     try {
-      const s = await getSettings();
+      const s = await getSettingsRaw();
+      if (s.google_oauth_refresh_token && t.google_task_id && t.google_list_id) {
+        const tok = await googleAccessToken();
+        if (tok) {
+          await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${enc(t.google_list_id)}/tasks/${enc(t.google_task_id)}`, {
+            method: 'PATCH',
+            signal: AbortSignal.timeout(6000),
+            headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'completed' })
+          });
+          return;
+        }
+      }
       if (!s.google_bridge_url || !t.google_task_id) return;
       await fetch(s.google_bridge_url, {
         method: 'POST',
@@ -258,12 +298,18 @@ function createDb(envOrFn) {
     return sortTasks(eligible).slice(0, 3);
   }
 
-  // ---- Google Apps Script Sync ----
+  // ---- Google sync (direct OAuth first, Apps Script bridge as fallback) ----
   async function syncGoogle() {
-    const s = await getSettings();
+    const s = await getSettingsRaw();
+    let data, mode = 'bridge';
+    if (s.google_oauth_refresh_token) {
+      mode = 'oauth';
+      const tok = await googleAccessToken();
+      data = await fetchGoogleData(tok);
+    } else {
     const baseUrl = (s.google_bridge_url || '').trim();
     const token = (s.google_bridge_token || '').trim();
-    if (!baseUrl) throw err(400, 'google_bridge_url is not configured');
+    if (!baseUrl) throw err(400, 'Google is not connected. Connect your account or set a bridge URL in Settings.');
     let url;
     try {
       url = new URL(baseUrl);
@@ -274,9 +320,9 @@ function createDb(envOrFn) {
     const resp = await fetch(url.toString(), { redirect: 'follow' });
     const text = await resp.text();
     if (!resp.ok) throw err(502, `Google Bridge HTTP ${resp.status}`);
-    let data;
     try { data = JSON.parse(text); } catch { throw err(502, 'Google Bridge returned non-JSON response'); }
     if (data.error) throw err(502, `Google Bridge error: ${data.error}`);
+    }
 
     const tday = today();
     let eventsCount = 0, tasksCount = 0;
@@ -359,7 +405,7 @@ function createDb(envOrFn) {
 
     const syncedAt = new Date().toISOString();
     await setSetting('last_google_sync', syncedAt);
-    return { ok: true, syncedAt, eventsCount, tasksCount };
+    return { ok: true, mode, email: s.google_oauth_email || '', syncedAt, eventsCount, tasksCount };
   }
 
   // ---- finance ----
@@ -448,7 +494,7 @@ function createDb(envOrFn) {
   async function financeSummary(month) {
     month = (month && /^\d{4}-\d{2}$/.test(month)) ? month : today().slice(0, 7);
     const [s, allRows] = await Promise.all([
-      getSettings(),
+      getSettingsRaw(),
       sb('GET', 'transactions', { query: 'select=type,amount,category,created_at&order=created_at.asc' })
     ]);
     const all = (allRows || []).map(mapTx);
@@ -606,14 +652,116 @@ function createDb(envOrFn) {
     return { ok: true };
   }
 
-  // ---- safe table wrapper for optional/new tables ----
-  async function safeQuery(fn, fallback = []) {
-    try { return { data: await fn(), missing: false }; }
-    catch (e) {
-      if (isMissingTableErr(e)) return { data: fallback, missing: true };
-      throw e;
-    }
+  // ---- optional tables: native Supabase table, transparent KV fallback in `settings` ----
+  const KV_PREFIX = 'kv_table:';
+  const sqlMissing = new Set();
+  const newId = () => globalThis.crypto.randomUUID();
+
+  async function kvRead(name) {
+    const rows = await sb('GET', 'settings', { query: `select=value&key=eq.${enc(KV_PREFIX + name)}&limit=1` });
+    if (!rows || !rows[0] || !rows[0].value) return [];
+    try { const v = JSON.parse(rows[0].value); return Array.isArray(v) ? v : []; } catch { return []; }
   }
+  async function kvWrite(name, rows) {
+    await sb('POST', 'settings', {
+      query: 'on_conflict=key',
+      body: [{ key: KV_PREFIX + name, value: JSON.stringify(rows) }],
+      prefer: 'resolution=merge-duplicates,return=minimal'
+    });
+  }
+  function buildQs({ eq = {}, gte = {}, order = [], limit } = {}) {
+    const p = ['select=*'];
+    for (const [k, v] of Object.entries(eq)) p.push(`${k}=eq.${enc(v)}`);
+    for (const [k, v] of Object.entries(gte)) p.push(`${k}=gte.${enc(v)}`);
+    if (order.length) p.push('order=' + order.map(([c, d]) => `${c}.${d}`).join(','));
+    if (limit) p.push(`limit=${limit}`);
+    return p.join('&');
+  }
+  function kvApply(rows, { eq = {}, gte = {}, order = [], limit } = {}) {
+    let out = rows.filter(r =>
+      Object.entries(eq).every(([k, v]) => String(r[k]) === String(v)) &&
+      Object.entries(gte).every(([k, v]) => String(r[k] ?? '') >= String(v)));
+    if (order.length) {
+      out = [...out].sort((a, b) => {
+        for (const [c, d] of order) {
+          const x = a[c], y = b[c];
+          const cmp = (typeof x === 'number' && typeof y === 'number') ? x - y : String(x ?? '').localeCompare(String(y ?? ''));
+          if (cmp) return d === 'desc' ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+    return limit ? out.slice(0, limit) : out;
+  }
+
+  function table(name) {
+    async function guard(sqlFn, kvFn) {
+      try { return await sqlFn(); }
+      catch (e) {
+        if (!isMissingTableErr(e)) throw e;
+        sqlMissing.add(name);
+        return kvFn();
+      }
+    }
+    const api = {
+      list: opts => guard(
+        () => sb('GET', name, { query: buildQs(opts) }),
+        async () => kvApply(await kvRead(name), opts)),
+      async get(id) { return (await api.list({ eq: { id }, limit: 1 }))[0] || null; },
+      insert: rows => guard(
+        () => sb('POST', name, { body: rows, prefer: 'return=representation' }),
+        async () => {
+          const cur = await kvRead(name);
+          const now = new Date().toISOString();
+          const made = rows.map(r => ({ id: newId(), created_at: now, ...r }));
+          await kvWrite(name, [...cur, ...made]);
+          return made;
+        }),
+      upsert: (rows, key) => guard(
+        () => sb('POST', name, { query: `on_conflict=${key}`, body: rows, prefer: 'resolution=merge-duplicates,return=representation' }),
+        async () => {
+          const cur = await kvRead(name);
+          const now = new Date().toISOString();
+          const out = [];
+          for (const r of rows) {
+            const i = cur.findIndex(x => x[key] === r[key]);
+            if (i >= 0) { cur[i] = { ...cur[i], ...r }; out.push(cur[i]); }
+            else { const n = { id: newId(), created_at: now, ...r }; cur.push(n); out.push(n); }
+          }
+          await kvWrite(name, cur);
+          return out;
+        }),
+      patch: (id, patch) => guard(
+        () => sb('PATCH', name, { query: `id=eq.${enc(id)}`, body: patch, prefer: 'return=representation' }),
+        async () => {
+          const cur = await kvRead(name);
+          const i = cur.findIndex(x => String(x.id) === String(id));
+          if (i < 0) return [];
+          cur[i] = { ...cur[i], ...patch };
+          await kvWrite(name, cur);
+          return [cur[i]];
+        }),
+      remove: id => guard(
+        () => sb('DELETE', name, { query: `id=eq.${enc(id)}` }),
+        async () => {
+          const cur = await kvRead(name);
+          await kvWrite(name, cur.filter(x => String(x.id) !== String(id)));
+          return null;
+        })
+    };
+    return api;
+  }
+
+  const T = {
+    calories: table('calorie_logs'),
+    foods: table('food_items'),
+    presets: table('meal_presets'),
+    workouts: table('workout_logs'),
+    templates: table('workout_templates'),
+    bodyweight: table('bodyweight_logs'),
+    countdowns: table('countdowns'),
+    focus: table('focus_sessions')
+  };
 
   // ---- calories ----
   function mapCalorie(r) {
@@ -631,11 +779,11 @@ function createDb(envOrFn) {
   }
 
   async function listCalories(q = {}) {
-    const params = ['select=*', 'order=log_date.desc,created_at.desc', `limit=${Math.min(500, +q.limit || 200)}`];
+    const eq = {};
     const d = q.date || q.log_date;
-    if (d) params.push(`log_date=eq.${enc(normDate(d))}`);
-    const r = await safeQuery(() => sb('GET', 'calorie_logs', { query: params.join('&') }), []);
-    return (r.data || []).map(mapCalorie);
+    if (d) eq.log_date = normDate(d);
+    const rows = await T.calories.list({ eq, order: [['log_date', 'desc'], ['created_at', 'desc']], limit: Math.min(500, +q.limit || 200) });
+    return (rows || []).map(mapCalorie);
   }
 
   async function createCalorie(b) {
@@ -650,13 +798,13 @@ function createDb(envOrFn) {
       fat_g: Math.max(0, Number(b.fat_g ?? b.fat) || 0),
       notes: String(b.notes || '')
     };
-    const rows = await sb('POST', 'calorie_logs', { body: payload, prefer: 'return=representation' });
+    const rows = await T.calories.insert([payload]);
     return mapCalorie(rows[0]);
   }
 
   async function updateCalorie(id, b) {
-    const rows = await sb('GET', 'calorie_logs', { query: `select=*&id=eq.${enc(id)}&limit=1` });
-    if (!rows || !rows[0]) throw err(404, 'calorie log not found');
+    const cur = await T.calories.get(id);
+    if (!cur) throw err(404, 'calorie log not found');
     const patch = {};
     if (b.log_date !== undefined || b.date !== undefined) patch.log_date = normDate(b.log_date || b.date) || today();
     if (b.meal_name !== undefined || b.meal !== undefined) {
@@ -669,16 +817,12 @@ function createDb(envOrFn) {
     if (b.carbs_g !== undefined || b.carbs !== undefined) patch.carbs_g = Math.max(0, Number(b.carbs_g ?? b.carbs) || 0);
     if (b.fat_g !== undefined || b.fat !== undefined) patch.fat_g = Math.max(0, Number(b.fat_g ?? b.fat) || 0);
     if (b.notes !== undefined) patch.notes = String(b.notes);
-    const updated = await sb('PATCH', 'calorie_logs', {
-      query: `id=eq.${enc(id)}`,
-      body: patch,
-      prefer: 'return=representation'
-    });
-    return mapCalorie((updated && updated[0]) || { ...rows[0], ...patch });
+    const updated = await T.calories.patch(id, patch);
+    return mapCalorie((updated && updated[0]) || { ...cur, ...patch });
   }
 
   async function deleteCalorie(id) {
-    await sb('DELETE', 'calorie_logs', { query: `id=eq.${enc(id)}` });
+    await T.calories.remove(id);
     return { ok: true };
   }
 
@@ -696,8 +840,8 @@ function createDb(envOrFn) {
   }
 
   async function listMealPresets() {
-    const r = await safeQuery(() => sb('GET', 'meal_presets', { query: 'select=*&order=name.asc' }), []);
-    return (r.data || []).map(mapPreset);
+    const rows = await T.presets.list({ order: [['name', 'asc']] });
+    return (rows || []).map(mapPreset);
   }
 
   async function createMealPreset(b) {
@@ -710,7 +854,7 @@ function createDb(envOrFn) {
       carbs_g: Math.max(0, Number(b.carbs_g ?? b.carbs) || 0),
       fat_g: Math.max(0, Number(b.fat_g ?? b.fat) || 0)
     };
-    const rows = await sb('POST', 'meal_presets', { query: 'on_conflict=name', body: [payload], prefer: 'resolution=merge-duplicates,return=representation' });
+    const rows = await T.presets.upsert([payload], 'name');
     return mapPreset(rows[0]);
   }
 
@@ -721,13 +865,13 @@ function createDb(envOrFn) {
     if (b.protein_g !== undefined) patch.protein_g = Math.max(0, Number(b.protein_g) || 0);
     if (b.carbs_g !== undefined) patch.carbs_g = Math.max(0, Number(b.carbs_g) || 0);
     if (b.fat_g !== undefined) patch.fat_g = Math.max(0, Number(b.fat_g) || 0);
-    const updated = await sb('PATCH', 'meal_presets', { query: `id=eq.${enc(id)}`, body: patch, prefer: 'return=representation' });
+    const updated = await T.presets.patch(id, patch);
     if (!updated || !updated[0]) throw err(404, 'meal preset not found');
     return mapPreset(updated[0]);
   }
 
   async function deleteMealPreset(id) {
-    await sb('DELETE', 'meal_presets', { query: `id=eq.${enc(id)}` });
+    await T.presets.remove(id);
     return { ok: true };
   }
 
@@ -746,11 +890,11 @@ function createDb(envOrFn) {
   }
 
   async function listWorkouts(q = {}) {
-    const params = ['select=*', 'order=log_date.desc,created_at.desc', `limit=${Math.min(500, +q.limit || 200)}`];
+    const eq = {};
     const d = q.date || q.log_date;
-    if (d) params.push(`log_date=eq.${enc(normDate(d))}`);
-    const r = await safeQuery(() => sb('GET', 'workout_logs', { query: params.join('&') }), []);
-    return (r.data || []).map(mapWorkout);
+    if (d) eq.log_date = normDate(d);
+    const rows = await T.workouts.list({ eq, order: [['log_date', 'desc'], ['created_at', 'desc']], limit: Math.min(500, +q.limit || 200) });
+    return (rows || []).map(mapWorkout);
   }
 
   async function createWorkout(b) {
@@ -764,7 +908,7 @@ function createDb(envOrFn) {
       weight_kg: Math.max(0, Number(b.weight_kg ?? b.weight) || 0),
       notes: String(b.notes || '')
     };
-    const rows = await sb('POST', 'workout_logs', { body: payload, prefer: 'return=representation' });
+    const rows = await T.workouts.insert([payload]);
     return mapWorkout(rows[0]);
   }
 
@@ -778,13 +922,13 @@ function createDb(envOrFn) {
       weight_kg: Math.max(0, Number(b.weight_kg ?? b.weight) || 0),
       notes: String(b.notes || '')
     })).filter(x => x.exercise);
-    const rows = await sb('POST', 'workout_logs', { body: payloads, prefer: 'return=representation' });
+    const rows = await T.workouts.insert(payloads);
     return { ok: true, created: (rows || []).map(mapWorkout) };
   }
 
   async function updateWorkout(id, b) {
-    const rows = await sb('GET', 'workout_logs', { query: `select=*&id=eq.${enc(id)}&limit=1` });
-    if (!rows || !rows[0]) throw err(404, 'workout log not found');
+    const cur = await T.workouts.get(id);
+    if (!cur) throw err(404, 'workout log not found');
     const patch = {};
     if (b.log_date !== undefined || b.date !== undefined) patch.log_date = normDate(b.log_date || b.date) || today();
     if (b.exercise !== undefined || b.name !== undefined) {
@@ -796,20 +940,34 @@ function createDb(envOrFn) {
     if (b.reps !== undefined) patch.reps = Math.max(1, Math.round(Number(b.reps) || 1));
     if (b.weight_kg !== undefined || b.weight !== undefined) patch.weight_kg = Math.max(0, Number(b.weight_kg ?? b.weight) || 0);
     if (b.notes !== undefined) patch.notes = String(b.notes);
-    const updated = await sb('PATCH', 'workout_logs', {
-      query: `id=eq.${enc(id)}`,
-      body: patch,
-      prefer: 'return=representation'
-    });
-    return mapWorkout((updated && updated[0]) || { ...rows[0], ...patch });
+    const updated = await T.workouts.patch(id, patch);
+    return mapWorkout((updated && updated[0]) || { ...cur, ...patch });
   }
 
   async function deleteWorkout(id) {
-    await sb('DELETE', 'workout_logs', { query: `id=eq.${enc(id)}` });
+    await T.workouts.remove(id);
     return { ok: true };
   }
 
   // ---- workout templates ----
+  const DEFAULT_TEMPLATES = [
+    { name: 'Push', exercises: [
+      { exercise: 'Incline Dumbbell Press', sets: 4, reps: 10, weight_kg: 25, notes: 'Controlled eccentric' },
+      { exercise: 'Overhead Shoulder Press', sets: 3, reps: 10, weight_kg: 18, notes: '' },
+      { exercise: 'Lateral Raises', sets: 4, reps: 15, weight_kg: 10, notes: '' },
+      { exercise: 'Triceps Rope Pushdown', sets: 3, reps: 12, weight_kg: 25, notes: '' }] },
+    { name: 'Pull', exercises: [
+      { exercise: 'Lat Pulldown', sets: 4, reps: 10, weight_kg: 55, notes: '' },
+      { exercise: 'Seated Cable Row', sets: 4, reps: 10, weight_kg: 50, notes: '' },
+      { exercise: 'Face Pulls', sets: 3, reps: 15, weight_kg: 20, notes: '' },
+      { exercise: 'Incline Dumbbell Curl', sets: 3, reps: 12, weight_kg: 12, notes: '' }] },
+    { name: 'Legs', exercises: [
+      { exercise: 'Barbell Back Squat', sets: 4, reps: 8, weight_kg: 80, notes: '' },
+      { exercise: 'Romanian Deadlift', sets: 3, reps: 10, weight_kg: 60, notes: '' },
+      { exercise: 'Leg Press', sets: 3, reps: 12, weight_kg: 120, notes: '' },
+      { exercise: 'Standing Calf Raises', sets: 4, reps: 15, weight_kg: 40, notes: '' }] }
+  ];
+
   function mapTemplate(r) {
     return {
       id: r.id,
@@ -820,19 +978,23 @@ function createDb(envOrFn) {
   }
 
   async function listWorkoutTemplates() {
-    const r = await safeQuery(() => sb('GET', 'workout_templates', { query: 'select=*&order=name.asc' }), []);
-    return (r.data || []).map(mapTemplate);
+    let rows = await T.templates.list({ order: [['name', 'asc']] });
+    if (!rows.length && sqlMissing.has('workout_templates')) {
+      const seeded = await kvRead('__seeded_templates');
+      if (!seeded.length) {
+        await T.templates.insert(DEFAULT_TEMPLATES);
+        await kvWrite('__seeded_templates', [1]);
+        rows = await T.templates.list({ order: [['name', 'asc']] });
+      }
+    }
+    return (rows || []).map(mapTemplate);
   }
 
   async function createWorkoutTemplate(b) {
     const name = String(b.name || '').trim();
     if (!name) throw err(400, 'name required');
     const exercises = Array.isArray(b.exercises) ? b.exercises : [];
-    const rows = await sb('POST', 'workout_templates', {
-      query: 'on_conflict=name',
-      body: [{ name, exercises }],
-      prefer: 'resolution=merge-duplicates,return=representation'
-    });
+    const rows = await T.templates.upsert([{ name, exercises }], 'name');
     return mapTemplate(rows[0]);
   }
 
@@ -840,13 +1002,13 @@ function createDb(envOrFn) {
     const patch = {};
     if (b.name !== undefined) patch.name = String(b.name).trim();
     if (b.exercises !== undefined) patch.exercises = Array.isArray(b.exercises) ? b.exercises : [];
-    const updated = await sb('PATCH', 'workout_templates', { query: `id=eq.${enc(id)}`, body: patch, prefer: 'return=representation' });
+    const updated = await T.templates.patch(id, patch);
     if (!updated || !updated[0]) throw err(404, 'workout template not found');
     return mapTemplate(updated[0]);
   }
 
   async function deleteWorkoutTemplate(id) {
-    await sb('DELETE', 'workout_templates', { query: `id=eq.${enc(id)}` });
+    await T.templates.remove(id);
     return { ok: true };
   }
 
@@ -862,9 +1024,8 @@ function createDb(envOrFn) {
   }
 
   async function listBodyweight(q = {}) {
-    const params = ['select=*', 'order=log_date.desc,created_at.desc', `limit=${Math.min(365, +q.limit || 90)}`];
-    const r = await safeQuery(() => sb('GET', 'bodyweight_logs', { query: params.join('&') }), []);
-    return (r.data || []).map(mapBodyweight);
+    const rows = await T.bodyweight.list({ order: [['log_date', 'desc'], ['created_at', 'desc']], limit: Math.min(365, +q.limit || 90) });
+    return (rows || []).map(mapBodyweight);
   }
 
   async function createBodyweight(b) {
@@ -875,7 +1036,7 @@ function createDb(envOrFn) {
       weight_kg: w,
       notes: String(b.notes || '')
     };
-    const rows = await sb('POST', 'bodyweight_logs', { body: payload, prefer: 'return=representation' });
+    const rows = await T.bodyweight.insert([payload]);
     return mapBodyweight(rows[0]);
   }
 
@@ -888,13 +1049,13 @@ function createDb(envOrFn) {
       patch.weight_kg = w;
     }
     if (b.notes !== undefined) patch.notes = String(b.notes);
-    const updated = await sb('PATCH', 'bodyweight_logs', { query: `id=eq.${enc(id)}`, body: patch, prefer: 'return=representation' });
+    const updated = await T.bodyweight.patch(id, patch);
     if (!updated || !updated[0]) throw err(404, 'bodyweight log not found');
     return mapBodyweight(updated[0]);
   }
 
   async function deleteBodyweight(id) {
-    await sb('DELETE', 'bodyweight_logs', { query: `id=eq.${enc(id)}` });
+    await T.bodyweight.remove(id);
     return { ok: true };
   }
 
@@ -916,8 +1077,8 @@ function createDb(envOrFn) {
   }
 
   async function listCountdowns() {
-    const r = await safeQuery(() => sb('GET', 'countdowns', { query: 'select=*&order=target_date.asc' }), []);
-    return (r.data || []).map(mapCountdown);
+    const rows = await T.countdowns.list({ order: [['target_date', 'asc']] });
+    return (rows || []).map(mapCountdown);
   }
 
   async function createCountdown(b) {
@@ -930,7 +1091,7 @@ function createDb(envOrFn) {
       category: String(b.category || 'Exam').trim(),
       color: String(b.color || '#FB923C').trim()
     };
-    const rows = await sb('POST', 'countdowns', { body: payload, prefer: 'return=representation' });
+    const rows = await T.countdowns.insert([payload]);
     return mapCountdown(rows[0]);
   }
 
@@ -940,13 +1101,13 @@ function createDb(envOrFn) {
     if (b.target_date !== undefined || b.date !== undefined) patch.target_date = normDate(b.target_date || b.date);
     if (b.category !== undefined) patch.category = String(b.category).trim();
     if (b.color !== undefined) patch.color = String(b.color).trim();
-    const updated = await sb('PATCH', 'countdowns', { query: `id=eq.${enc(id)}`, body: patch, prefer: 'return=representation' });
+    const updated = await T.countdowns.patch(id, patch);
     if (!updated || !updated[0]) throw err(404, 'countdown not found');
     return mapCountdown(updated[0]);
   }
 
   async function deleteCountdown(id) {
-    await sb('DELETE', 'countdowns', { query: `id=eq.${enc(id)}` });
+    await T.countdowns.remove(id);
     return { ok: true };
   }
 
@@ -962,11 +1123,11 @@ function createDb(envOrFn) {
   }
 
   async function listFocusSessions(q = {}) {
-    const params = ['select=*', 'order=completed_at.desc', `limit=${Math.min(500, +q.limit || 100)}`];
+    const eq = {};
     const d = q.date || q.log_date;
-    if (d) params.push(`log_date=eq.${enc(normDate(d))}`);
-    const r = await safeQuery(() => sb('GET', 'focus_sessions', { query: params.join('&') }), []);
-    return (r.data || []).map(mapFocusSession);
+    if (d) eq.log_date = normDate(d);
+    const rows = await T.focus.list({ eq, order: [['completed_at', 'desc']], limit: Math.min(500, +q.limit || 100) });
+    return (rows || []).map(mapFocusSession);
   }
 
   async function createFocusSession(b) {
@@ -974,42 +1135,41 @@ function createDb(envOrFn) {
     const payload = {
       log_date: normDate(b.log_date || b.date) || today(),
       duration_min: dur,
-      label: String(b.label || 'Study Block').trim()
+      label: String(b.label || 'Study Block').trim(),
+      completed_at: new Date().toISOString()
     };
-    const rows = await sb('POST', 'focus_sessions', { body: payload, prefer: 'return=representation' });
+    const rows = await T.focus.insert([payload]);
     return mapFocusSession(rows[0]);
   }
 
   async function deleteFocusSession(id) {
-    await sb('DELETE', 'focus_sessions', { query: `id=eq.${enc(id)}` });
+    await T.focus.remove(id);
     return { ok: true };
   }
 
   async function focusStats() {
     const t = today();
     const weekStart = addDays(t, -6);
-    const r = await safeQuery(() => sb('GET', 'focus_sessions', { query: `select=*&log_date=gte.${enc(weekStart)}&order=completed_at.desc` }), []);
-    const list = (r.data || []).map(mapFocusSession);
+    const rows = await T.focus.list({ gte: { log_date: weekStart }, order: [['completed_at', 'desc']] });
+    const list = (rows || []).map(mapFocusSession);
     let today_min = 0, week_min = 0;
     for (const s of list) {
       week_min += s.duration_min;
       if (s.log_date === t) today_min += s.duration_min;
     }
-    return { today_min, week_min, sessions: list, schemaPending: r.missing };
+    return { today_min, week_min, sessions: list, schemaPending: sqlMissing.has('focus_sessions') };
   }
 
   async function fitnessSummary(date) {
     const d = normDate(date) || today();
-    const s = await getSettings();
-    const [mealsRes, workoutsRes, presetsRes, templatesRes, bwRes] = await Promise.all([
-      safeQuery(() => sb('GET', 'calorie_logs', { query: `select=*&log_date=eq.${enc(d)}&order=created_at.desc` }), []),
-      safeQuery(() => sb('GET', 'workout_logs', { query: 'select=*&order=log_date.desc,created_at.desc&limit=100' }), []),
-      safeQuery(() => sb('GET', 'meal_presets', { query: 'select=*&order=name.asc' }), []),
-      safeQuery(() => sb('GET', 'workout_templates', { query: 'select=*&order=name.asc' }), []),
-      safeQuery(() => sb('GET', 'bodyweight_logs', { query: 'select=*&order=log_date.desc,created_at.desc&limit=60' }), [])
+    const s = await getSettingsRaw();
+    const [meals, allWorkouts, presets, templates, bodyweight] = await Promise.all([
+      listCalories({ date: d }),
+      listWorkouts({ limit: 100 }),
+      listMealPresets(),
+      listWorkoutTemplates(),
+      listBodyweight({ limit: 60 })
     ]);
-    const meals = (mealsRes.data || []).map(mapCalorie);
-    const allWorkouts = (workoutsRes.data || []).map(mapWorkout);
     const todayWorkouts = allWorkouts.filter(w => w.log_date === d);
     const totals = meals.reduce((acc, m) => {
       acc.calories += m.calories;
@@ -1027,11 +1187,321 @@ function createDb(envOrFn) {
       today_workouts: todayWorkouts,
       recent_workouts: allWorkouts.slice(0, 12),
       all_workouts: allWorkouts,
-      presets: (presetsRes.data || []).map(mapPreset),
-      templates: (templatesRes.data || []).map(mapTemplate),
-      bodyweight: (bwRes.data || []).map(mapBodyweight),
-      schemaPending: mealsRes.missing || workoutsRes.missing || presetsRes.missing || templatesRes.missing || bwRes.missing
+      presets,
+      templates,
+      bodyweight,
+      schemaPending: false,
+      sqlUpgradeAvailable: sqlMissing.size > 0
     };
+  }
+
+  // ---- food database (built-in catalog + custom foods + optional OpenFoodFacts) ----
+  let _catalog = null;
+  function loadCatalog() {
+    if (_catalog) return _catalog;
+    try { _catalog = require('./public/foods-catalog.js'); } catch { _catalog = []; }
+    return _catalog;
+  }
+  const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  function mapFood(r, extra = {}) {
+    return {
+      id: r.id,
+      name: r.name || '',
+      category: r.category || 'General',
+      serving_label: r.serving_label || '100g',
+      serving_grams: Number(r.serving_grams) || 100,
+      calories: Number(r.calories) || 0,
+      protein_g: Number(r.protein_g) || 0,
+      carbs_g: Number(r.carbs_g) || 0,
+      fat_g: Number(r.fat_g) || 0,
+      ...extra
+    };
+  }
+
+  async function listFoods(q = {}) {
+    const term = String(q.q || '').trim().toLowerCase();
+    const category = String(q.category || '').trim().toLowerCase();
+    const tokens = term.split(/\s+/).filter(Boolean);
+    const matches = f => {
+      if (category && String(f.category).toLowerCase() !== category) return false;
+      const hay = `${f.name} ${f.category}`.toLowerCase();
+      return tokens.every(t => hay.includes(t));
+    };
+    const custom = (await T.foods.list({ order: [['name', 'asc']] }).catch(() => [])).map(r => mapFood(r, { is_custom: true }));
+    const builtin = loadCatalog().map(r => mapFood({ ...r, id: 'cat_' + slug(r.name) }, { is_custom: false }));
+    let out = [...custom, ...builtin].filter(matches);
+    const online = q.online === '1' || q.online === 'true' || q.online === true;
+    if (online && term.length >= 2) {
+      try {
+        const res = await fetch(`https://world.openfoodfacts.org/cgi/search.pl?search_terms=${enc(term)}&search_simple=1&action=process&json=1&page_size=8`, { signal: AbortSignal.timeout(5000) });
+        const j = await res.json();
+        for (const p of (j.products || [])) {
+          const n = p.nutriments || {};
+          const kcal = Number(n['energy-kcal_100g']);
+          if (!p.product_name || !isFinite(kcal)) continue;
+          out.push(mapFood({
+            id: 'off_' + (p.code || slug(p.product_name)),
+            name: p.brands ? `${p.product_name} (${String(p.brands).split(',')[0]})` : p.product_name,
+            category: 'Online (OpenFoodFacts)',
+            serving_label: '100g', serving_grams: 100,
+            calories: kcal,
+            protein_g: Number(n.proteins_100g) || 0,
+            carbs_g: Number(n.carbohydrates_100g) || 0,
+            fat_g: Number(n.fat_100g) || 0
+          }, { is_custom: false, is_online: true }));
+        }
+      } catch { /* online lookup is best-effort */ }
+    }
+    return out.slice(0, 200);
+  }
+
+  async function createFood(b) {
+    const name = String(b.name || '').trim();
+    if (!name) throw err(400, 'name required');
+    const payload = {
+      name,
+      category: String(b.category || 'Custom').trim(),
+      serving_label: String(b.serving_label || '1 serving').trim(),
+      serving_grams: Math.max(1, Number(b.serving_grams) || 100),
+      calories: Math.max(0, Number(b.calories) || 0),
+      protein_g: Math.max(0, Number(b.protein_g ?? b.protein) || 0),
+      carbs_g: Math.max(0, Number(b.carbs_g ?? b.carbs) || 0),
+      fat_g: Math.max(0, Number(b.fat_g ?? b.fat) || 0)
+    };
+    const rows = await T.foods.upsert([payload], 'name');
+    return mapFood(rows[0], { is_custom: true });
+  }
+
+  async function deleteFood(id) {
+    if (/^(cat_|off_)/.test(String(id))) throw err(400, 'built-in and online foods cannot be deleted');
+    await T.foods.remove(id);
+    return { ok: true };
+  }
+
+  // ---- Apple Music / device media "Now Playing" ----
+  const artCache = new Map();
+  const toBool = v => v === true || v === 1 || /^(1|true|yes|playing)$/i.test(String(v ?? ''));
+  const emptyTrack = () => ({ title: '', artist: '', album: '', artwork_url: '', apple_music_url: '', is_playing: false, duration_sec: 0, position_sec: 0, source: '', updated_at: null, controllable: false, idle: true });
+
+  async function enrichAppleMusic(track) {
+    if (!track || !track.title) return track;
+    if (track.artwork_url && track.apple_music_url) return track;
+    const key = `${track.title}|${track.artist || ''}`.toLowerCase();
+    let meta = artCache.get(key);
+    if (meta === undefined) {
+      try {
+        const q1 = `${track.artist ? track.artist + ' ' : ''}${track.title}`.trim();
+        let res = await fetch(`https://itunes.apple.com/search?term=${enc(q1)}&media=music&limit=5`, { signal: AbortSignal.timeout(4000) });
+        let j = await res.json();
+        let list = (j.results || []).filter(r => r.artworkUrl100);
+        if (!list.length && track.artist) {
+          res = await fetch(`https://itunes.apple.com/search?term=${enc(track.title)}&media=music&limit=5`, { signal: AbortSignal.timeout(4000) });
+          j = await res.json();
+          list = (j.results || []).filter(r => r.artworkUrl100);
+        }
+        const al = String(track.artist || '').toLowerCase();
+        const it = (al && list.find(r => String(r.artistName || '').toLowerCase().includes(al))) || list[0];
+        meta = it ? {
+          artwork_url: String(it.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+          apple_music_url: it.trackViewUrl || it.collectionViewUrl || '',
+          album: it.collectionName || '',
+          duration_sec: Math.round((it.trackTimeMillis || 0) / 1000)
+        } : null;
+        if (artCache.size > 200) artCache.clear();
+        artCache.set(key, meta);
+      } catch { meta = null; }
+    }
+    if (!meta) return track;
+    return {
+      ...track,
+      artwork_url: track.artwork_url || meta.artwork_url,
+      apple_music_url: track.apple_music_url || meta.apple_music_url,
+      album: track.album || meta.album,
+      duration_sec: track.duration_sec || meta.duration_sec
+    };
+  }
+
+  function withLive(t) {
+    if (!t || !t.title) return emptyTrack();
+    const ageSec = t.updated_at ? Math.max(0, (Date.now() - Date.parse(t.updated_at)) / 1000) : 0;
+    const limit = Math.max((t.duration_sec || 0) + 60, 600);
+    const playing = Boolean(t.is_playing) && ageSec <= limit;
+    let pos = Number(t.position_sec) || 0;
+    if (playing) pos += ageSec;
+    if (t.duration_sec) pos = Math.min(pos, t.duration_sec);
+    return { ...emptyTrack(), ...t, is_playing: playing, position_sec: Math.round(pos), idle: false };
+  }
+
+  async function readStoredTrack() {
+    const rows = await sb('GET', 'settings', { query: 'select=value&key=eq.media_now_playing&limit=1' });
+    if (!rows || !rows[0] || !rows[0].value) return null;
+    try { return JSON.parse(rows[0].value); } catch { return null; }
+  }
+
+  async function updateNowPlaying(b = {}) {
+    const title = String(b.title ?? b.song ?? b.track ?? '').trim();
+    const now = new Date().toISOString();
+    if (!title || toBool(b.stopped)) {
+      const prev = await readStoredTrack();
+      const t = { ...(prev || {}), is_playing: false, updated_at: now };
+      if (prev) await setSetting('media_now_playing', JSON.stringify(t));
+      return withLive(t);
+    }
+    let t = {
+      title,
+      artist: String(b.artist ?? '').trim(),
+      album: String(b.album ?? '').trim(),
+      artwork_url: String(b.artwork_url ?? b.artwork ?? '').trim(),
+      apple_music_url: String(b.apple_music_url ?? b.url ?? '').trim(),
+      is_playing: (b.is_playing ?? b.playing) === undefined ? true : toBool(b.is_playing ?? b.playing),
+      duration_sec: Math.max(0, Number(b.duration_sec ?? b.duration) || 0),
+      position_sec: Math.max(0, Number(b.position_sec ?? b.position) || 0),
+      source: String(b.source || 'Apple Music').trim(),
+      updated_at: now
+    };
+    t = await enrichAppleMusic(t);
+    await setSetting('media_now_playing', JSON.stringify(t));
+    return withLive(t);
+  }
+
+  async function fetchListenBrainz(user) {
+    try {
+      const res = await fetch(`https://api.listenbrainz.org/1/user/${enc(user)}/playing-now`, { signal: AbortSignal.timeout(3500) });
+      const j = await res.json();
+      const l = j.payload && j.payload.listens && j.payload.listens[0];
+      if (l && l.track_metadata) {
+        const m = l.track_metadata, info = m.additional_info || {};
+        return { title: m.track_name || '', artist: m.artist_name || '', album: m.release_name || '', is_playing: true,
+          duration_sec: Math.round((info.duration_ms || (info.duration ? info.duration * 1000 : 0)) / 1000),
+          source: 'ListenBrainz', updated_at: new Date().toISOString() };
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  async function fetchLastFm(user, key) {
+    try {
+      const res = await fetch(`https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=${enc(user)}&api_key=${enc(key)}&format=json&limit=1`, { signal: AbortSignal.timeout(3500) });
+      const j = await res.json();
+      const tr = j.recenttracks && j.recenttracks.track && (Array.isArray(j.recenttracks.track) ? j.recenttracks.track[0] : j.recenttracks.track);
+      if (tr && tr['@attr'] && tr['@attr'].nowplaying === 'true') {
+        return { title: tr.name || '', artist: (tr.artist && (tr.artist['#text'] || tr.artist.name)) || '', album: (tr.album && tr.album['#text']) || '',
+          is_playing: true, source: 'Last.fm', updated_at: new Date().toISOString() };
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  async function getNowPlaying({ localMedia = null, quick = false } = {}) {
+    if (localMedia && localMedia.title) {
+      const t = await enrichAppleMusic({ ...localMedia, updated_at: new Date().toISOString(), controllable: true });
+      if (t.is_playing) return withLive(t);
+    }
+    if (!quick) {
+      const s = await getSettingsRaw();
+      const [lb, lf] = await Promise.all([
+        s.listenbrainz_user ? fetchListenBrainz(s.listenbrainz_user) : null,
+        (s.lastfm_user && s.lastfm_api_key) ? fetchLastFm(s.lastfm_user, s.lastfm_api_key) : null
+      ]);
+      const live = lb || lf;
+      if (live && live.title) return withLive(await enrichAppleMusic(live));
+    }
+    const stored = withLive(await readStoredTrack());
+    if (!stored.idle) return stored;
+    if (localMedia && localMedia.title) return withLive(await enrichAppleMusic({ ...localMedia, updated_at: new Date().toISOString(), controllable: true }));
+    return stored;
+  }
+
+  // ---- Google OAuth (direct in-app connection) ----
+  async function getGoogleOAuthConfig() {
+    const e = getEnv();
+    const s = await getSettingsRaw();
+    return {
+      clientId: String(e.GOOGLE_CLIENT_ID || s.google_client_id || '').trim(),
+      clientSecret: String(e.GOOGLE_CLIENT_SECRET || s.google_client_secret || '').trim()
+    };
+  }
+
+  async function saveGoogleOAuthTokens({ refresh_token, access_token, expires_in, email }) {
+    const rows = [];
+    if (refresh_token) rows.push({ key: 'google_oauth_refresh_token', value: refresh_token });
+    if (access_token) {
+      rows.push({ key: 'google_oauth_access_token', value: access_token });
+      rows.push({ key: 'google_oauth_expires_at', value: String(Date.now() + (Number(expires_in) || 3600) * 1000) });
+    }
+    if (email) rows.push({ key: 'google_oauth_email', value: email });
+    if (rows.length) await sb('POST', 'settings', { query: 'on_conflict=key', body: rows, prefer: 'resolution=merge-duplicates,return=minimal' });
+  }
+
+  async function disconnectGoogleOAuth() {
+    await sb('DELETE', 'settings', { query: 'key=like.google_oauth_*' });
+    return { ok: true };
+  }
+
+  async function googleTokenRequest(params) {
+    const { clientId, clientSecret } = await getGoogleOAuthConfig();
+    if (!clientId || !clientSecret) throw err(400, 'Google OAuth client ID/secret not configured');
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...params }),
+      signal: AbortSignal.timeout(8000)
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw err(502, `Google token error: ${j.error_description || j.error || res.status}`);
+    return j;
+  }
+
+  async function connectGoogleWithCode(code, redirectUri) {
+    const tok = await googleTokenRequest({ code, redirect_uri: redirectUri, grant_type: 'authorization_code' });
+    let email = '';
+    try {
+      const u = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', { headers: { Authorization: `Bearer ${tok.access_token}` }, signal: AbortSignal.timeout(5000) });
+      email = ((await u.json()).email) || '';
+    } catch { /* optional */ }
+    await saveGoogleOAuthTokens({ refresh_token: tok.refresh_token, access_token: tok.access_token, expires_in: tok.expires_in, email });
+    return { ok: true, email };
+  }
+
+  async function googleAccessToken() {
+    const s = await getSettingsRaw();
+    if (!s.google_oauth_refresh_token) return null;
+    if (s.google_oauth_access_token && Number(s.google_oauth_expires_at || 0) > Date.now() + 60000) return s.google_oauth_access_token;
+    const tok = await googleTokenRequest({ refresh_token: s.google_oauth_refresh_token, grant_type: 'refresh_token' });
+    await saveGoogleOAuthTokens({ access_token: tok.access_token, expires_in: tok.expires_in });
+    return tok.access_token;
+  }
+
+  async function googleGet(url, token) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw err(502, `Google API error: ${(j.error && (j.error.message || j.error)) || res.status}`);
+    return j;
+  }
+
+  async function fetchGoogleData(token) {
+    const now = new Date();
+    const max = new Date(now.getTime() + 7 * 86400000);
+    const events = [], tasks = [];
+    try {
+      const cal = await googleGet(`https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=${enc(new Date(now.getTime() - 12 * 3600000).toISOString())}&timeMax=${enc(max.toISOString())}&singleEvents=true&orderBy=startTime&maxResults=50`, token);
+      for (const ev of (cal.items || [])) {
+        const st = ev.start || {};
+        const dt = st.dateTime || '';
+        events.push({ id: ev.id, title: ev.summary || '', date: (dt || st.date || '').slice(0, 10), start: dt ? dt.slice(11, 16) : '' });
+      }
+    } catch (e) { if (!/403|404|disabled/i.test(e.message)) throw e; }
+    try {
+      const lists = await googleGet('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=10', token);
+      for (const l of (lists.items || [])) {
+        const ts = await googleGet(`https://tasks.googleapis.com/tasks/v1/lists/${enc(l.id)}/tasks?showCompleted=false&maxResults=50`, token);
+        for (const t of (ts.items || [])) {
+          if (t.status === 'completed') continue;
+          tasks.push({ googleTaskId: t.id, title: t.title || '', listId: l.id, priority: 'medium', due: t.due ? String(t.due).slice(0, 10) : '' });
+        }
+      }
+    } catch (e) { if (!/403|404|disabled/i.test(e.message)) throw e; }
+    return { events, tasks };
   }
 
   // ---- full backup export ----
@@ -1039,9 +1509,9 @@ function createDb(envOrFn) {
     const [
       settingsMap, tasks, transactions, habits, habitLogs,
       calories, workouts, mealPresets, workoutTemplates,
-      bodyweight, countdowns, focusSessions
+      bodyweight, countdowns, focusSessions, customFoods
     ] = await Promise.all([
-      getSettings(),
+      getSettingsRaw(),
       listTasks({}),
       listTransactions({ limit: 500 }),
       sb('GET', 'habits', { query: 'select=*&order=sort_order.asc,name.asc' }).catch(() => []),
@@ -1052,15 +1522,16 @@ function createDb(envOrFn) {
       listWorkoutTemplates(),
       listBodyweight({ limit: 365 }),
       listCountdowns(),
-      listFocusSessions({ limit: 500 })
+      listFocusSessions({ limit: 500 }),
+      T.foods.list({ order: [['name', 'asc']] }).catch(() => [])
     ]);
     // Strip bridge token from exported JSON for safety
-    const safeSettings = { ...settingsMap };
-    delete safeSettings.google_bridge_token;
+    const safeSettings = publicSettings(settingsMap);
     return {
       exported_at: new Date().toISOString(),
       app: 'AION',
       settings: safeSettings,
+      food_items: customFoods,
       tasks,
       transactions,
       habits,
@@ -1075,19 +1546,19 @@ function createDb(envOrFn) {
     };
   }
 
-  async function getOverview() {
+  async function getOverview({ localMedia = null } = {}) {
     const t = today();
-    const [focus, schedule, finance, habits, s, fitness, cdRes, focusSt] = await Promise.all([
+    const [focus, schedule, finance, habits, s, fitness, countdowns, focusSt, nowPlaying] = await Promise.all([
       focusQueue(),
       listTasks({ date: t }),
       financeSummary(),
       habitStats(),
-      getSettings(),
+      getSettingsRaw(),
       fitnessSummary(t),
-      safeQuery(() => sb('GET', 'countdowns', { query: 'select=*&order=target_date.asc' }), []),
-      focusStats()
+      listCountdowns(),
+      focusStats(),
+      getNowPlaying({ localMedia, quick: true }).catch(() => null)
     ]);
-    const countdowns = (cdRes.data || []).map(mapCountdown);
     return {
       today: t,
       focus,
@@ -1097,10 +1568,12 @@ function createDb(envOrFn) {
       fitness,
       countdowns,
       focus_stats: focusSt,
+      now_playing: nowPlaying,
       brief: parseBrief(s.daily_brief),
-      settings: s,
+      settings: publicSettings(s),
       categories: CATEGORIES,
-      schemaPending: Boolean(fitness.schemaPending || cdRes.missing || focusSt.schemaPending)
+      sqlUpgradeAvailable: sqlMissing.size > 0,
+      schemaPending: false
     };
   }
 
@@ -1118,6 +1591,9 @@ function createDb(envOrFn) {
     listBodyweight, createBodyweight, updateBodyweight, deleteBodyweight,
     listCountdowns, createCountdown, updateCountdown, deleteCountdown,
     listFocusSessions, createFocusSession, deleteFocusSession, focusStats,
+    listFoods, createFood, deleteFood,
+    getNowPlaying, updateNowPlaying,
+    getGoogleOAuthConfig, connectGoogleWithCode, disconnectGoogleOAuth,
     fitnessSummary, exportAll,
     getOverview
   };
