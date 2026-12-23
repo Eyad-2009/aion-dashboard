@@ -1338,25 +1338,85 @@ function createDb(envOrFn) {
     try { return JSON.parse(rows[0].value); } catch { return null; }
   }
 
+  // Accepts numeric seconds ("95", 95.4) or "m:ss" / "h:mm:ss" strings from iOS Shortcuts
+  function parseSec(v) {
+    if (v === undefined || v === null || v === '') return null;
+    if (typeof v === 'number') return Number.isFinite(v) ? Math.max(0, v) : null;
+    const s = String(v).trim();
+    if (!s) return null;
+    if (/^\d+(?:\.\d+)?$/.test(s)) return Math.max(0, Number(s));
+    if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(s)) {
+      const parts = s.split(':').map(Number);
+      return parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+    }
+    return null;
+  }
+
   async function updateNowPlaying(b = {}) {
-    const title = String(b.title ?? b.song ?? b.track ?? '').trim();
+    const prev = await readStoredTrack();
     const now = new Date().toISOString();
-    if (!title || toBool(b.stopped)) {
-      const prev = await readStoredTrack();
-      const t = { ...(prev || {}), is_playing: false, updated_at: now };
+    const rawTitle = String(b.title ?? b.song ?? b.track ?? '').trim();
+    const rawArtist = String(b.artist ?? '').trim();
+    const posInput = parseSec(b.position_sec ?? b.position ?? b.elapsed ?? b.elapsed_sec ?? b.current_time);
+    const durInput = parseSec(b.duration_sec ?? b.duration);
+    const urlInput = String(b.apple_music_url ?? b.url ?? '').trim();
+    const artInput = String(b.artwork_url ?? b.artwork ?? '').trim();
+    const albumInput = String(b.album ?? '').trim();
+    const hasPlayFlag = (b.is_playing ?? b.playing) !== undefined;
+
+    if (toBool(b.stopped) || (!rawTitle && !prev?.title)) {
+      const livePrev = prev ? withLive(prev) : null;
+      const t = {
+        ...(prev || {}),
+        is_playing: false,
+        position_sec: posInput !== null ? posInput : (livePrev ? livePrev.position_sec : 0),
+        updated_at: now
+      };
       if (prev) await setSetting('media_now_playing', JSON.stringify(t));
       return withLive(t);
     }
+
+    const sameTrack = Boolean(
+      prev && prev.title && (
+        !rawTitle || (
+          prev.title.toLowerCase() === rawTitle.toLowerCase() &&
+          (!rawArtist || !prev.artist || prev.artist.toLowerCase() === rawArtist.toLowerCase())
+        )
+      )
+    );
+
+    if (sameTrack) {
+      const livePrev = withLive(prev);
+      let t = {
+        ...prev,
+        title: rawTitle || prev.title,
+        artist: rawArtist || prev.artist || '',
+        album: albumInput || prev.album || '',
+        artwork_url: artInput || prev.artwork_url || '',
+        apple_music_url: urlInput || prev.apple_music_url || '',
+        is_playing: hasPlayFlag ? toBool(b.is_playing ?? b.playing) : livePrev.is_playing,
+        duration_sec: durInput !== null ? durInput : (prev.duration_sec || 0),
+        position_sec: posInput !== null ? posInput : livePrev.position_sec,
+        source: String(b.source || prev.source || 'Apple Music').trim(),
+        started_at: prev.started_at || prev.updated_at || now,
+        updated_at: now
+      };
+      t = await enrichAppleMusic(t);
+      await setSetting('media_now_playing', JSON.stringify(t));
+      return withLive(t);
+    }
+
     let t = {
-      title,
-      artist: String(b.artist ?? '').trim(),
-      album: String(b.album ?? '').trim(),
-      artwork_url: String(b.artwork_url ?? b.artwork ?? '').trim(),
-      apple_music_url: String(b.apple_music_url ?? b.url ?? '').trim(),
-      is_playing: (b.is_playing ?? b.playing) === undefined ? true : toBool(b.is_playing ?? b.playing),
-      duration_sec: Math.max(0, Number(b.duration_sec ?? b.duration) || 0),
-      position_sec: Math.max(0, Number(b.position_sec ?? b.position) || 0),
+      title: rawTitle,
+      artist: rawArtist,
+      album: albumInput,
+      artwork_url: artInput,
+      apple_music_url: urlInput,
+      is_playing: hasPlayFlag ? toBool(b.is_playing ?? b.playing) : true,
+      duration_sec: durInput !== null ? durInput : 0,
+      position_sec: posInput !== null ? posInput : 0,
       source: String(b.source || 'Apple Music').trim(),
+      started_at: now,
       updated_at: now
     };
     t = await enrichAppleMusic(t);
