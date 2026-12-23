@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="obsidian-glass">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -15,6 +15,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Michroma&family=Syncopate:wght@400;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/themes.css">
 </head>
 <body class="locked" data-view="overview">
 <canvas id="particle-canvas" aria-hidden="true"></canvas>
@@ -22,12 +23,32 @@
   <div class="auth-card glass" id="authCard">
     <div class="auth-emblem"><img src="/icon-192.png" alt="AION"></div>
     <h2 class="display-title">AION</h2>
-    <p class="muted">Private workspace · Enter password or PIN to unlock</p>
-    <form id="authForm" autocomplete="on">
-      <input type="password" id="authPass" name="password" placeholder="Enter password…" autocomplete="current-password" required>
-      <div class="auth-err" id="authErr" aria-live="polite"></div>
-      <button type="submit" class="btn primary auth-submit" id="authBtn">Unlock AION</button>
+    <p class="muted">Personal Command Center</p>
+    <div class="auth-tabs" role="tablist">
+      <button type="button" class="active" data-auth-tab="login">Sign In</button>
+      <button type="button" data-auth-tab="signup">Create Account</button>
+    </div>
+    <form id="authForm" autocomplete="on" hidden>
+      <input type="email" id="authEmail" name="email" placeholder="Email address" autocomplete="username" required>
+      <input type="password" id="authEmailPass" name="password" placeholder="Password" autocomplete="current-password" required>
+      <button type="submit" class="btn primary auth-submit" id="authBtn">Sign in</button>
     </form>
+    <form id="pinForm" autocomplete="on">
+      <input type="password" id="authPass" name="password" placeholder="Workspace password or PIN…" autocomplete="current-password" required>
+      <button type="submit" class="btn primary auth-submit" id="pinBtn">Unlock AION</button>
+    </form>
+    <form id="signupForm" autocomplete="on" hidden>
+      <input type="text" id="signupName" name="name" placeholder="Your name" autocomplete="name" required>
+      <input type="email" id="signupEmail" name="email" placeholder="Email address" autocomplete="email" required>
+      <input type="password" id="signupPass" name="password" placeholder="Password (min 6 chars)" minlength="6" autocomplete="new-password" required>
+      <div id="signupPinWrap" style="display:flex;flex-direction:column;gap:4px;width:100%">
+        <input type="password" id="signupPin" name="workspacePin" placeholder="Workspace PIN / existing password">
+        <span class="muted" style="font-size:11px">Enter your existing AION password once to link your account</span>
+      </div>
+      <button type="submit" class="btn primary auth-submit" id="signupBtn">Create account</button>
+    </form>
+    <div class="auth-err" id="authErr" aria-live="polite"></div>
+    <button type="button" class="btn sm ghost" id="authPinToggle">Use email & password</button>
   </div>
 </div>
 <nav class="floating-nav" id="nav" aria-label="Primary navigation">
@@ -40,65 +61,22 @@
   <button data-view="fitness"><i>💪</i><span>Fitness</span></button>
   <span class="nav-sep" aria-hidden="true"></span>
   <button type="button" class="nav-icon-btn" id="deskBtn" title="Desk / Tablet Mode"><i>🖥</i><span>Desk</span></button>
-  <button type="button" class="sync-btn" id="syncBtn" title="Sync, Backup & Webhooks">
-    <i class="sync-ico" id="syncIco">↻</i><span>Sync</span><span class="sync-dot" id="syncDot"></span>
+  <button type="button" class="settings-btn" id="settingsBtn" title="Settings, Google, Media & Backup">
+    <i class="settings-ico">⚙</i><span>Settings</span><span class="sync-dot" id="syncDot"></span>
   </button>
 </nav>
-<div class="sync-popover glass" id="syncPopover" hidden>
-  <div class="row between" style="margin-bottom:10px">
-    <strong class="display-label">Google Sync Bridge</strong>
-    <span class="muted" id="syncStatusText" style="font-size:11.5px">Ready</span>
-  </div>
-  <form id="syncForm" style="display:flex;flex-direction:column;gap:10px">
-    <label class="pop-lbl">Apps Script Bridge URL
-      <input name="google_bridge_url" id="syncUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" required>
-    </label>
-    <label class="pop-lbl">Bridge Token
-      <input name="google_bridge_token" id="syncTokenInput" type="text" placeholder="Token" required>
-    </label>
-    <div class="row between" style="margin-top:4px">
-      <div class="row" style="gap:6px">
-        <button type="submit" class="btn sm">Save</button>
-        <button type="button" class="btn sm ghost" id="logoutBtn" title="Lock dashboard">🔒 Lock</button>
-      </div>
-      <button type="button" class="btn sm primary" id="syncNowBtn">↻ Sync Now</button>
-    </div>
-  </form>
-  <div class="pop-divider"></div>
-  <div style="display:flex;flex-direction:column;gap:9px">
-    <div class="row between">
-      <span class="muted" style="font-size:11.5px;text-transform:uppercase;letter-spacing:.08em">Sound & Haptics</span>
-      <button type="button" class="btn sm" id="fbTestBtn">♪ Test</button>
-    </div>
-    <label class="toggle-row">
-      <span>Sound Effects</span>
-      <input type="checkbox" class="switch" id="fbSoundToggle">
-    </label>
-    <label class="toggle-row">
-      <span>Haptics / Vibration</span>
-      <input type="checkbox" class="switch" id="fbHapticsToggle">
-    </label>
-    <div class="row between" style="gap:10px">
-      <span class="muted" style="font-size:12px">Volume</span>
-      <input type="range" id="fbVolumeSlider" min="0" max="1" step="0.05" style="flex:1;padding:0;background:none;border:0;box-shadow:none">
-      <span class="mono tnum muted" id="fbVolumeVal" style="font-size:11.5px;width:32px;text-align:right">35%</span>
-    </div>
-  </div>
-  <div class="pop-divider"></div>
-  <div class="row between wrap" style="gap:6px">
-    <span class="muted" style="font-size:11.5px;text-transform:uppercase;letter-spacing:.08em">Backup & API</span>
-    <div class="row" style="gap:6px;flex-wrap:wrap">
-      <button type="button" class="btn sm" id="exportJsonBtn">⬇ JSON</button>
-      <button type="button" class="btn sm" id="exportCsvBtn">⬇ CSV</button>
-      <button type="button" class="btn sm" id="webhookGuideBtn">⚡ Webhooks</button>
-    </div>
-  </div>
-</div>
 <div class="app" id="app">
   <main>
     <header class="topbar" id="topbar">
       <div><h1 id="title" class="display-title">Overview</h1><p id="subtitle" class="muted"></p></div>
-      <button type="button" class="btn sm kbd-hint" id="cmdOpenBtn" title="Quick-Add Command Palette (Ctrl+K)">+ Quick Add <kbd>Ctrl K</kbd></button>
+      <div class="topbar-right">
+        <button type="button" class="top-media-pill" id="topMediaPill" hidden title="Now Playing · Open Desk Mode"></button>
+        <div class="mob-actions">
+          <button type="button" class="btn sm" id="mobDeskBtn" aria-label="Desk Mode" title="Desk Mode">🖥</button>
+          <button type="button" class="btn sm" id="mobSettingsBtn" aria-label="Settings" title="Settings">⚙</button>
+        </div>
+        <button type="button" class="btn sm kbd-hint" id="cmdOpenBtn" title="Quick-Add Command Palette (Ctrl+K)">+ Quick Add <kbd>Ctrl K</kbd></button>
+      </div>
     </header>
     <section id="view"></section>
   </main>
@@ -107,8 +85,9 @@
 <div class="modal-bg" id="modal" hidden><div class="modal glass" id="modalBody"></div></div>
 <div class="toast" id="toast"></div>
 <div class="chart-tip" id="chartTip" hidden></div>
-<script src="particle-clouds.js" defer></script>
+<script src="/particle-clouds.js" defer></script>
 <script src="/feedback.js" defer></script>
+<script src="/foods-catalog.js" defer></script>
 <script src="/dashboard.js" defer></script>
 <script>
 if ('serviceWorker' in navigator) {
