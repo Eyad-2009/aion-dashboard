@@ -1,13 +1,17 @@
-// AION — Shared Web-Standard API Router + crypto.subtle HMAC Auth
+// AION — Shared Web-Standard API Router + Supabase Google OAuth Session & HMAC Cookie
 // Runs natively on Vercel Serverless Functions, Cloudflare Workers, and local Node server.js
 const { createDb } = require('./db');
 
 const COOKIE_NAME = 'cc_session';
-const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60; // 30 days
+const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60; // 30 days (no 1-hour re-logins)
 const te = new TextEncoder();
 
 async function sha256(str) {
   return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', te.encode(String(str))));
+}
+
+async function sha256Hex(str) {
+  return [...(await sha256(str))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function safeEqual(a, b) {
@@ -22,13 +26,15 @@ async function safeEqual(a, b) {
 function getAuthConfig(env) {
   return {
     password: String(env.APP_PASSWORD || '').trim(),
-    apiKey: String(env.API_KEY || '').trim()
+    apiKey: String(env.API_KEY || '').trim(),
+    supabaseUrl: String(env.SUPABASE_URL || '').replace(/\/+$/, ''),
+    supabaseAnonKey: String(env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim()
   };
 }
 
 async function hmacHex(payload, env) {
   const { password, apiKey } = getAuthConfig(env);
-  const secretBytes = await sha256(`cc-auth-v1:${password}:${apiKey}:${env.SUPABASE_SERVICE_ROLE_KEY || ''}`);
+  const secretBytes = await sha256(`cc-auth-v2:${password}:${apiKey}:${env.SUPABASE_SERVICE_ROLE_KEY || ''}`);
   const key = await globalThis.crypto.subtle.importKey(
     'raw', secretBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
   );
@@ -44,46 +50,30 @@ const b64uDecode = s => {
   } catch { return null; }
 };
 
-// v1 = legacy PIN session, v2 = session carrying { email, name }
-async function signSession(expMs, env, user = null) {
-  if (!user) {
-    const payload = `v1.${expMs}`;
-    return `${payload}.${await hmacHex(payload, env)}`;
-  }
-  const payload = `v2.${expMs}.${b64uEncode({ email: user.email || '', name: user.name || '' })}`;
+// v2 session carrying { id (auth.uid), email, name, avatar }
+async function signSession(expMs, env, user) {
+  const u = {
+    id: String(user?.id || ''),
+    email: String(user?.email || ''),
+    name: String(user?.name || ''),
+    avatar: String(user?.avatar || '')
+  };
+  const payload = `v2.${expMs}.${b64uEncode(u)}`;
   return `${payload}.${await hmacHex(payload, env)}`;
 }
 
-// Returns { user } (user may be null) for a valid session token, otherwise null
 async function verifySession(token, env) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
-  const ver = parts[0];
-  if (ver === 'v1' && parts.length === 3) {
-    const expMs = Number(parts[1]);
-    if (!Number.isFinite(expMs) || Date.now() > expMs) return null;
-    return (await safeEqual(token, await signSession(expMs, env))) ? { user: null } : null;
-  }
-  if (ver === 'v2' && parts.length === 4) {
+  if (parts[0] === 'v2' && parts.length === 4) {
     const expMs = Number(parts[1]);
     if (!Number.isFinite(expMs) || Date.now() > expMs) return null;
     const payload = `v2.${parts[1]}.${parts[2]}`;
     if (!(await safeEqual(parts[3], await hmacHex(payload, env)))) return null;
-    return { user: b64uDecode(parts[2]) || null };
+    const user = b64uDecode(parts[2]);
+    return user && user.id ? { user } : null;
   }
   return null;
-}
-
-// Short-lived OAuth state (distinct prefix so it can never be used as a session cookie)
-async function signOAuthState(env) {
-  const payload = `o1.${Date.now() + 10 * 60 * 1000}`;
-  return `${payload}.${await hmacHex(payload, env)}`;
-}
-async function verifyOAuthState(state, env) {
-  const parts = String(state || '').split('.');
-  if (parts.length !== 3 || parts[0] !== 'o1') return false;
-  if (!Number.isFinite(Number(parts[1])) || Date.now() > Number(parts[1])) return false;
-  return safeEqual(parts[2], await hmacHex(`o1.${parts[1]}`, env));
 }
 
 function parseCookies(cookieHeader) {
@@ -108,65 +98,89 @@ function makeCookie(value, maxAge, isHttps) {
   return `${COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps ? '; Secure' : ''}`;
 }
 
+// Verify a Supabase Auth JWT directly against Supabase GoTrue (/auth/v1/user)
+const jwtCache = new Map();
+async function verifySupabaseJwt(jwt, env) {
+  if (!jwt || typeof jwt !== 'string') return null;
+  const cacheKey = await sha256Hex(jwt);
+  const hit = jwtCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 60000) return hit.user;
+
+  const base = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const key = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!base || !key) return null;
+  try {
+    const res = await fetch(`${base}/auth/v1/user`, {
+      method: 'GET',
+      headers: { apikey: key, Authorization: `Bearer ${jwt}` },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return null;
+    const u = await res.json().catch(() => null);
+    if (!u || !u.id) return null;
+    const meta = u.user_metadata || {};
+    const user = {
+      id: u.id,
+      email: u.email || '',
+      name: meta.full_name || meta.name || (u.email ? u.email.split('@')[0] : 'User'),
+      avatar: meta.avatar_url || meta.picture || ''
+    };
+    if (jwtCache.size > 100) jwtCache.clear();
+    jwtCache.set(cacheKey, { at: Date.now(), user });
+    return user;
+  } catch {
+    return null;
+  }
+}
+
 // Returns { ok, user }
-async function getAuth(headers, env) {
-  const { password, apiKey } = getAuthConfig(env);
-  if (!password && !apiKey) return { ok: true, user: null };
+async function getAuth(headers, env, db) {
+  const { password, apiKey, supabaseUrl } = getAuthConfig(env);
+  // 1. x-api-key for Apple Shortcuts, media-bridge.js, and webhooks
   const providedKey = String(getHeader(headers, 'x-api-key') || '').trim();
   if (providedKey) {
     if (apiKey && await safeEqual(providedKey, apiKey)) return { ok: true, user: null };
     if (password && await safeEqual(providedKey, password)) return { ok: true, user: null };
   }
+  // 2. Long-lived 30-day HttpOnly session cookie (survives past Google's 1-hour access_token expiry)
   const cookies = parseCookies(getHeader(headers, 'cookie'));
   if (cookies[COOKIE_NAME]) {
     const s = await verifySession(cookies[COOKIE_NAME], env);
     if (s) return { ok: true, user: s.user };
   }
+  // 3. Direct Supabase Bearer JWT
+  const authHeader = String(getHeader(headers, 'authorization') || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const jwt = authHeader.slice(7).trim();
+    const user = await verifySupabaseJwt(jwt, env);
+    if (user) {
+      try {
+        await db.claimOrVerifyWorkspaceOwner({ userId: user.id, email: user.email });
+        return { ok: true, user };
+      } catch {
+        return { ok: false, user: null };
+      }
+    }
+  }
+  // Local dev fallback only when neither Supabase nor keys are configured
+  if (!supabaseUrl && !password && !apiKey) return { ok: true, user: null };
   return { ok: false, user: null };
 }
-async function isAuthorized(headers, env) { return (await getAuth(headers, env)).ok; }
-
-// ---- Supabase Auth (GoTrue) helpers ----
-async function gotrue(method, path, env, body) {
-  const base = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
-  const key = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!base || !key) return { ok: false, status: 500, data: { msg: 'Supabase is not configured' } };
-  const headers = { apikey: key, 'Content-Type': 'application/json' };
-  if (!key.startsWith('sb_secret_') && !key.startsWith('sb_publishable_')) headers.Authorization = `Bearer ${key}`;
-  try {
-    const res = await fetch(`${base}/auth/v1${path}`, {
-      method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000)
-    });
-    const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, status: res.status, data };
-  } catch (e) {
-    return { ok: false, status: 502, data: { msg: e.message } };
-  }
-}
-let usersCache = { at: 0, value: false };
-async function hasUsers(env) {
-  if (Date.now() - usersCache.at < 30000) return usersCache.value;
-  const r = await gotrue('GET', '/admin/users?per_page=1', env);
-  const value = r.ok && Array.isArray(r.data.users) && r.data.users.length > 0;
-  usersCache = { at: Date.now(), value };
-  return value;
-}
-const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || ''));
 
 // ---- Route table ----
 const routes = [];
 const R = (m, p, fn) => routes.push([m, new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '/?$'), fn]);
 
-R('GET', '/api/overview', async ({ db, lm }) => db.getOverview({ localMedia: lm ? await lm.get() : null }));
+R('GET', '/api/overview', async ({ db, lm, uid }) => db.getOverview({ localMedia: lm ? await lm.get() : null, userId: uid }));
 R('GET', '/api/export', ({ db }) => db.exportAll());
 
 R('GET', '/api/tasks', ({ db, q }) => db.listTasks(q));
 R('POST', '/api/tasks', ({ db, b }) => db.createTask(b));
 R('POST', '/api/tasks/bulk', ({ db, b }) => db.createTasksBulk(b.tasks));
 R('GET', '/api/tasks/focus', ({ db }) => db.focusQueue());
-R('PATCH', '/api/tasks/:id', ({ db, p, b }) => db.updateTask(p.id, b));
-R('PUT', '/api/tasks/:id', ({ db, p, b }) => db.updateTask(p.id, b));
-R('POST', '/api/tasks/:id/complete', ({ db, p, b }) => db.updateTask(p.id, { done: b.done !== false }));
+R('PATCH', '/api/tasks/:id', ({ db, p, b, uid }) => db.updateTask(p.id, b, uid));
+R('PUT', '/api/tasks/:id', ({ db, p, b, uid }) => db.updateTask(p.id, b, uid));
+R('POST', '/api/tasks/:id/complete', ({ db, p, b, uid }) => db.updateTask(p.id, { done: b.done !== false }, uid));
 R('DELETE', '/api/tasks/:id', ({ db, p }) => db.deleteTask(p.id));
 
 R('GET', '/api/transactions', ({ db, q }) => db.listTransactions(q));
@@ -228,14 +242,19 @@ R('DELETE', '/api/focus-sessions/:id', ({ db, p }) => db.deleteFocusSession(p.id
 
 R('GET', '/api/fitness/summary', ({ db, q }) => db.fitnessSummary(q.date));
 
-R('GET', '/api/settings', ({ db }) => db.getSettings());
-R('PUT', '/api/settings', ({ db, b }) => db.updateSettings(b));
-R('PATCH', '/api/settings', ({ db, b }) => db.updateSettings(b));
+R('GET', '/api/settings', ({ db, uid }) => db.getSettings(uid));
+R('PUT', '/api/settings', ({ db, b, uid }) => db.updateSettings(b, uid));
+R('PATCH', '/api/settings', ({ db, b, uid }) => db.updateSettings(b, uid));
 R('PATCH', '/api/brief', ({ db, b }) => db.updateBrief(b));
 R('PUT', '/api/brief', ({ db, b }) => db.updateBrief(b));
 
-R('POST', '/api/sync/google', ({ db }) => db.syncGoogle());
-R('POST', '/api/google/disconnect', ({ db }) => db.disconnectGoogleOAuth());
+// Direct Google Calendar v3 & Google Tasks v1 sync + silent background token refresh
+R('POST', '/api/sync/google', ({ db, uid }) => db.syncGoogle(uid));
+R('POST', '/api/google/disconnect', ({ db, uid }) => db.disconnectGoogleOAuth(uid));
+R('GET', '/api/google/token', async ({ db, q, uid }) => {
+  const t = await db.getValidGoogleAccessToken(uid, { forceRefresh: q.refresh === '1' || q.refresh === 'true' });
+  return { ok: true, access_token: t.accessToken, email: t.email, expires_at: t.expiresAt, refreshed: t.refreshed };
+});
 
 R('GET', '/api/media/now-playing', async ({ db, lm }) => db.getNowPlaying({ localMedia: lm ? await lm.get() : null }));
 R('POST', '/api/media/now-playing', ({ db, b }) => db.updateNowPlaying(b));
@@ -264,7 +283,7 @@ async function handleApiRequest({ method, pathname, query = {}, headers = {}, ra
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': origin || '*',
-    'Access-Control-Allow-Headers': 'Content-Type, x-api-key',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
   };
   if (origin) baseHeaders['Access-Control-Allow-Credentials'] = 'true';
@@ -274,14 +293,10 @@ async function handleApiRequest({ method, pathname, query = {}, headers = {}, ra
     headers: { ...baseHeaders, ...extraHeaders },
     body: status === 204 ? '' : JSON.stringify(data)
   });
-  const redirect = location => ({ status: 302, headers: { ...baseHeaders, Location: location }, body: '' });
 
   if (method === 'OPTIONS') return respond(204, null);
 
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
-  const proto = getHeader(headers, 'x-forwarded-proto') || (isHttps ? 'https' : 'http');
-  const host = getHeader(headers, 'x-forwarded-host') || getHeader(headers, 'host') || 'localhost:3000';
-  const reqOrigin = `${proto}://${host}`;
   const sessionCookie = user => signSession(Date.now() + SESSION_MAX_AGE_SEC * 1000, runtimeEnv, user)
     .then(token => ({ 'Set-Cookie': makeCookie(token, SESSION_MAX_AGE_SEC, isHttps) }));
 
@@ -290,58 +305,44 @@ async function handleApiRequest({ method, pathname, query = {}, headers = {}, ra
       return respond(200, { ok: true, today: db.today(), storage: 'supabase' });
     }
     if (method === 'GET' && cleanPath === '/api/auth/status') {
-      const { password, apiKey } = getAuthConfig(runtimeEnv);
-      const required = Boolean(password || apiKey);
-      const auth = await getAuth(headers, runtimeEnv);
+      const cfg = getAuthConfig(runtimeEnv);
+      const auth = await getAuth(headers, runtimeEnv, db);
       return respond(200, {
-        required,
+        required: Boolean(cfg.supabaseUrl || cfg.password || cfg.apiKey),
         authenticated: auth.ok,
         user: auth.user,
-        hasUsers: await hasUsers(runtimeEnv),
-        pinRequiredForSignup: Boolean(password)
+        supabaseUrl: cfg.supabaseUrl,
+        supabaseAnonKey: cfg.supabaseAnonKey
       });
     }
-    if (method === 'POST' && cleanPath === '/api/auth/signup') {
+    // Capture Supabase Google OAuth session + provider_token + provider_refresh_token -> user_google_tokens
+    if (method === 'POST' && (cleanPath === '/api/auth/session' || cleanPath === '/api/auth/google-tokens')) {
       const b = parseBody(rawBody);
-      const { password } = getAuthConfig(runtimeEnv);
-      const email = String(b.email || '').trim().toLowerCase();
-      const name = String(b.name || '').trim();
-      if (!validEmail(email)) return respond(400, { error: 'Enter a valid email address' });
-      if (String(b.password || '').length < 6) return respond(400, { error: 'Password must be at least 6 characters' });
-      const authed = (await getAuth(headers, runtimeEnv)).ok;
-      if (password) {
-        if (!authed && !(await safeEqual(String(b.workspacePin || ''), password))) {
-          return respond(403, { error: 'Invalid Workspace PIN — enter your existing AION password to create an account' });
-        }
-      } else if (!authed && await hasUsers(runtimeEnv)) {
-        return respond(403, { error: 'Sign up is closed. Sign in with an existing account.' });
+      const accessJwt = String(b.access_token || '').trim();
+      if (!accessJwt) return respond(400, { error: 'Missing Supabase session access_token' });
+      const user = await verifySupabaseJwt(accessJwt, runtimeEnv);
+      if (!user) return respond(401, { error: 'Invalid or expired Supabase session token' });
+
+      await db.claimOrVerifyWorkspaceOwner({ userId: user.id, email: user.email });
+
+      const providerToken = String(b.provider_token || '').trim();
+      const providerRefreshToken = String(b.provider_refresh_token || '').trim();
+      if (providerToken || providerRefreshToken) {
+        await db.saveUserGoogleTokens({
+          userId: user.id,
+          email: user.email,
+          accessToken: providerToken,
+          refreshToken: providerRefreshToken,
+          expiresIn: Number(b.expires_in) || 3500,
+          scopes: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks'
+        });
       }
-      const r = await gotrue('POST', '/admin/users', runtimeEnv, {
-        email, password: String(b.password), email_confirm: true, user_metadata: { name }
-      });
-      if (!r.ok) {
-        const msg = r.data.msg || r.data.message || r.data.error_description || 'Could not create account';
-        return respond(r.status === 422 ? 409 : 400, { error: /already|registered|exists/i.test(msg) ? 'An account with this email already exists' : msg });
-      }
-      usersCache = { at: Date.now(), value: true };
-      const user = { email, name };
-      return respond(200, { ok: true, authenticated: true, user }, await sessionCookie(user));
-    }
-    if (method === 'POST' && cleanPath === '/api/auth/login') {
-      const b = parseBody(rawBody);
-      const { password } = getAuthConfig(runtimeEnv);
-      if (b.email) {
-        const r = await gotrue('POST', '/token?grant_type=password', runtimeEnv, { email: String(b.email).trim().toLowerCase(), password: String(b.password || '') });
-        if (!r.ok || !r.data.user) return respond(401, { error: 'Incorrect email or password' });
-        const user = { email: r.data.user.email || '', name: (r.data.user.user_metadata && r.data.user.user_metadata.name) || '' };
-        return respond(200, { ok: true, authenticated: true, user }, await sessionCookie(user));
-      }
-      if (!password) return respond(200, { ok: true, authenticated: true });
-      if (!b.password || !(await safeEqual(String(b.password), password))) {
-        return respond(401, { error: 'Incorrect password' });
-      }
-      const user = { email: '', name: 'Owner (PIN)' };
-      return respond(200, { ok: true, authenticated: true, user }, await sessionCookie(user));
+
+      return respond(
+        200,
+        { ok: true, authenticated: true, user, googleTokensSaved: Boolean(providerToken || providerRefreshToken) },
+        await sessionCookie(user)
+      );
     }
     if (method === 'POST' && cleanPath === '/api/auth/logout') {
       return respond(200, { ok: true, authenticated: false }, {
@@ -349,44 +350,17 @@ async function handleApiRequest({ method, pathname, query = {}, headers = {}, ra
       });
     }
 
-    // Google OAuth callback — public, protected by signed one-time state
-    if (method === 'GET' && cleanPath === '/api/google/oauth/callback') {
-      if (query.error) return redirect(`${reqOrigin}/?google_error=${encodeURIComponent(query.error)}`);
-      if (!(await verifyOAuthState(query.state, runtimeEnv))) return redirect(`${reqOrigin}/?google_error=invalid_state`);
-      try {
-        await db.connectGoogleWithCode(String(query.code || ''), `${reqOrigin}/api/google/oauth/callback`);
-      } catch (e) {
-        return redirect(`${reqOrigin}/?google_error=${encodeURIComponent(e.message || 'failed')}`);
-      }
-      db.syncGoogle().catch(() => {});
-      return redirect(`${reqOrigin}/?google=connected`);
-    }
-
-    if (!(await isAuthorized(headers, runtimeEnv))) {
+    const auth = await getAuth(headers, runtimeEnv, db);
+    if (!auth.ok) {
       return respond(401, { error: 'Authentication required', authRequired: true });
     }
 
-    if (method === 'GET' && cleanPath === '/api/google/oauth/start') {
-      const { clientId } = await db.getGoogleOAuthConfig();
-      if (!clientId) return redirect(`${reqOrigin}/?google_error=missing_client_id`);
-      const params = new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: `${reqOrigin}/api/google/oauth/callback`,
-        response_type: 'code',
-        access_type: 'offline',
-        prompt: 'consent',
-        include_granted_scopes: 'true',
-        scope: 'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/tasks openid email',
-        state: await signOAuthState(runtimeEnv)
-      });
-      return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params}`);
-    }
-
     const b = parseBody(rawBody);
+    const uid = auth.user?.id || null;
     for (const [m, re, fn] of routes) {
       const mt = re.exec(cleanPath);
       if (m === method && mt) {
-        const result = await fn({ db, p: mt.groups || {}, q: query, b, lm: localMedia });
+        const result = await fn({ db, p: mt.groups || {}, q: query, b, lm: localMedia, uid, user: auth.user });
         return respond(200, result);
       }
     }
