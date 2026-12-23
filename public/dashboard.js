@@ -170,7 +170,8 @@ const titles = { overview: 'Overview', planner: 'Planner', finance: 'Finance', h
 // ---------- shell, Google connection, Settings, Media ----------
 let syncInFlight = false;
 let sessionUser = null;
-let lastAuthStatus = { required: true, hasUsers: false, pinRequiredForSignup: true };
+let lastAuthStatus = { required: true, supabaseUrl: '', supabaseAnonKey: '' };
+let sbClient = null;
 let nowPlaying = null, npFetchedAt = 0, npTimer = null, npSig = '';
 let foodsCache = [], foodResults = [], selectedFood = null;
 
@@ -184,7 +185,7 @@ function setSyncUi(state, msg) {
 async function refreshConnectionDot() {
   try {
     const s = await api('GET', '/api/settings');
-    const connected = s.google_oauth_connected || s.google_bridge_url;
+    const connected = Boolean(s.google_oauth_connected);
     setSyncUi(connected ? 'ok' : '', connected && s.last_google_sync ? `Last synced ${fmtIso12(s.last_google_sync)}` : '');
     return s;
   } catch { return null; }
@@ -361,37 +362,24 @@ async function settingsTabHtml(tab) {
   if (tab === 'integrations') {
     const s = await api('GET', '/api/settings');
     const np = await api('GET', '/api/media/now-playing').catch(() => null);
-    const connected = s.google_oauth_connected, hasBridge = Boolean(s.google_bridge_url);
-    const clientReady = Boolean(s.google_client_id && s.has_google_client_secret);
-    const redirect = `${location.origin}/api/google/oauth/callback`;
+    const connected = Boolean(s.google_oauth_connected);
+    const refreshReady = Boolean(s.google_refresh_configured && s.google_has_refresh_token);
     return `
     <div class="set-sec">
-      <div class="row between"><b>Google Calendar & Tasks</b><span class="streak-badge">${connected ? 'Connected' : hasBridge ? 'Bridge' : 'Not connected'}</span></div>
-      <p class="muted" id="gStatusText" style="font-size:12.5px">${connected ? `Signed in as ${esc(s.google_connected_email || 'Google account')}` : hasBridge ? 'Using the Apps Script bridge' : 'Connect to sync your calendar events and Google Tasks (two-way completion).'}${s.last_google_sync ? ` · Last synced ${fmtIso12(s.last_google_sync)}` : ''}</p>
+      <div class="row between"><b>Google Calendar v3 &amp; Tasks v1</b><span class="streak-badge">${connected ? (refreshReady ? 'Auto-Refresh Active' : 'Connected') : 'Not connected'}</span></div>
+      <p class="muted" id="gStatusText" style="font-size:12.5px">${connected ? `Connected as <b>${esc(s.google_connected_email || sessionUser?.email || 'Google account')}</b>${s.google_has_refresh_token ? ' · Refresh token stored in <code>user_google_tokens</code>' : ''}` : 'Sign in with Google to grant Calendar &amp; Tasks sync.'}${s.last_google_sync ? ` · Last synced ${fmtIso12(s.last_google_sync)}` : ''}</p>
       <div class="row wrap" style="gap:8px">
-        ${connected ? `<button type="button" class="btn sm primary" data-s="gsync">↻ Sync Now</button><button type="button" class="btn sm" data-s="gdisc">Disconnect</button>` : ''}
-        ${!connected && clientReady ? `<a class="btn sm primary" href="/api/google/oauth/start">🔗 Connect Google Account</a>` : ''}
-        ${!connected && hasBridge ? `<button type="button" class="btn sm" data-s="gsync">↻ Sync via Bridge</button>` : ''}
+        ${connected ? `<button type="button" class="btn sm primary" data-s="gsync">↻ Sync Now</button>` : ''}
+        <button type="button" class="btn sm ${connected ? '' : 'primary'}" data-s="greconnect">${connected ? '🔗 Reconnect Google Permissions' : '🔗 Connect with Google'}</button>
+        ${connected ? `<button type="button" class="btn sm" data-s="gdisc">Disconnect</button>` : ''}
       </div>
-      ${connected ? '' : `<details class="set-det" ${clientReady ? '' : 'open'}>
-        <summary>One-time Google setup</summary>
-        <ol class="muted" style="font-size:12px;padding-left:18px;margin:8px 0">
-          <li>Google Cloud Console → APIs & Services → enable <b>Google Calendar API</b> and <b>Google Tasks API</b>.</li>
-          <li>Credentials → Create OAuth client ID → <b>Web application</b>.</li>
-          <li>Add this Authorized redirect URI: <code>${esc(redirect)}</code> <button type="button" class="btn sm" data-s="copyRedirect">Copy</button></li>
-          <li>Paste the Client ID and Secret below, then press Connect.</li>
-        </ol>
+      <details class="set-det" ${s.google_refresh_configured ? '' : 'open'}>
+        <summary>Silent 1-hour token refresh credentials ${s.google_refresh_configured ? '(configured ✓)' : '(needed for background refresh)'}</summary>
+        <p class="muted" style="font-size:12px;margin:8px 0">Paste the same Google OAuth <b>Client ID</b> &amp; <b>Client Secret</b> you added in Supabase Auth (or set <code>GOOGLE_CLIENT_ID</code> &amp; <code>GOOGLE_CLIENT_SECRET</code> in Vercel) so AION silently refreshes expired 1-hour Google tokens via <code>oauth2.googleapis.com/token</code>.</p>
         <form id="gOauthForm" class="stack" style="gap:8px">
-          <input name="google_client_id" placeholder="Client ID" value="${esc(s.google_client_id || '')}" autocomplete="off">
-          <input name="google_client_secret" type="password" placeholder="${s.has_google_client_secret ? '•••••••• saved (leave blank to keep)' : 'Client Secret'}" autocomplete="off">
-          <button class="btn sm primary">Save</button>
-        </form>
-      </details>`}
-      <details class="set-det"><summary>Advanced: Apps Script bridge</summary>
-        <form id="gBridgeForm" class="stack" style="gap:8px;margin-top:8px">
-          <input name="google_bridge_url" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(s.google_bridge_url || '')}">
-          <input name="google_bridge_token" type="password" placeholder="${s.has_bridge_token ? '•••••••• saved (leave blank to keep)' : 'Bridge token'}" autocomplete="off">
-          <button class="btn sm">Save bridge</button>
+          <input name="google_client_id" placeholder="Google Client ID (....apps.googleusercontent.com)" value="${esc(s.google_client_id || '')}" autocomplete="off">
+          <input name="google_client_secret" type="password" placeholder="${s.has_google_client_secret ? '•••••••• saved (leave blank to keep)' : 'Google Client Secret'}" autocomplete="off">
+          <button class="btn sm primary">Save refresh credentials</button>
         </form>
       </details>
     </div>
@@ -425,13 +413,19 @@ async function settingsTabHtml(tab) {
   }
   if (tab === 'account') {
     const u = sessionUser;
-    const pin = u && !u.email;
+    const av = safeUrl(u?.avatar);
     return `<div class="set-sec">
-      <b>Signed in</b>
-      <p style="margin:6px 0">${u ? (u.email ? `${esc(u.name || 'Account')} <span class="muted">· ${esc(u.email)}</span>` : 'Owner session (PIN)') : 'Authenticated with API key or open workspace'}</p>
-      <div class="row wrap" style="gap:8px">
-        ${(pin || !u) ? `<button type="button" class="btn sm primary" data-s="createAcct">Create email / password account</button>` : ''}
-        <button type="button" class="btn sm" data-s="logout">🔒 Sign out / Lock AION</button>
+      <b>Google Account (Supabase Auth)</b>
+      <div class="acct-badge">
+        ${av ? `<img class="acct-avatar" src="${esc(av)}" alt="">` : ''}
+        <div>
+          <div style="font-weight:600">${u ? esc(u.name || 'Signed in') : 'Authenticated'}</div>
+          <div class="muted" style="font-size:12.5px">${u?.email ? esc(u.email) : 'API key / workspace session'}</div>
+        </div>
+      </div>
+      <div class="row wrap" style="gap:8px;margin-top:4px">
+        <button type="button" class="btn sm" data-s="greconnect">↻ Re-authenticate with Google</button>
+        <button type="button" class="btn sm" data-s="logout">🔒 Sign out</button>
       </div>
     </div>`;
   }
@@ -476,18 +470,23 @@ async function openSettingsModal(tab = 'integrations') {
     const f = root.querySelector(sel);
     if (f) f.onsubmit = act(async e => { e.preventDefault(); await api('PUT', '/api/settings', fd(f)); fb('check'); toast(msg); openSettingsModal(tab); });
   };
-  saveForm('#gOauthForm', 'Google credentials saved');
-  saveForm('#gBridgeForm', 'Bridge saved');
+  saveForm('#gOauthForm', 'Google refresh credentials saved');
   saveForm('#mediaForm', 'Media sources saved');
   const on = {
     gsync: () => runGoogleSync({ silent: false }),
-    gdisc: async () => { await api('POST', '/api/google/disconnect'); toast('Google disconnected'); refreshConnectionDot(); openSettingsModal(tab); },
-    copyRedirect: () => copyText(`${location.origin}/api/google/oauth/callback`),
+    greconnect: () => startGoogleSignIn(),
+    gdisc: async () => { await api('POST', '/api/google/disconnect'); toast('Google tokens cleared'); refreshConnectionDot(); openSettingsModal(tab); },
     copyNpUrl: () => copyText(`${location.origin}/api/media/now-playing`),
     copyBridgeCmd: () => copyText('node media-bridge.js'),
     npRefresh: async () => { await pollNowPlaying(); openSettingsModal(tab); },
-    logout: async () => { await api('POST', '/api/auth/logout'); sessionUser = null; closeModal(); showLockScreen(); toast('AION locked'); },
-    createAcct: () => openCreateAccountModal(),
+    logout: async () => {
+      try { await sbClient?.auth?.signOut?.(); } catch {}
+      await api('POST', '/api/auth/logout');
+      sessionUser = null;
+      closeModal();
+      showLockScreen();
+      toast('Signed out');
+    },
     targets: () => editFitTargets(),
     budget: () => editGoal(),
     exportJson, exportCsv, webhooks: openWebhookGuide
@@ -505,96 +504,130 @@ async function openSettingsModal(tab = 'integrations') {
   $('#fbVolumeSlider')?.addEventListener('input', e => { const v = Number(e.target.value); F?.setVolume(v); const vv = $('#fbVolumeVal'); if (vv) vv.textContent = Math.round(v * 100) + '%'; });
   $('#fbTestBtn')?.addEventListener('click', () => fb('check'));
 }
-function openCreateAccountModal() {
-  modal(`<h2>Create account</h2><form id="acctF" style="display:contents">
-    <label>Name<input name="name" autocomplete="name"></label>
-    <label>Email<input name="email" type="email" required autocomplete="email"></label>
-    <label>Password (min 6)<input name="password" type="password" minlength="6" required autocomplete="new-password"></label>
-    <div class="row between"><button type="button" class="btn" id="cx">Cancel</button><button class="btn primary">Create account</button></div></form>`);
-  $('#cx').onclick = () => openSettingsModal('account');
-  $('#acctF').onsubmit = act(async e => {
-    e.preventDefault();
-    const j = await api('POST', '/api/auth/signup', fd(e.target));
-    sessionUser = j.user || null;
-    fb('check'); toast('Account created');
-    openSettingsModal('account');
-  });
-}
 $('#settingsBtn').onclick = () => { fb('open'); openSettingsModal(); };
 $('#mobSettingsBtn')?.addEventListener('click', () => { fb('open'); openSettingsModal(); });
 $('#mobDeskBtn')?.addEventListener('click', () => { fb('tap'); $('#deskBtn').click(); });
 $('#topMediaPill')?.addEventListener('click', () => { fb('tap'); go('desk'); });
 
-// ---------- Login Gate (Sign in / Create account / Quick PIN) ----------
-function setAuthMode(mode) {
-  document.querySelectorAll('.auth-tabs button').forEach(b => b.classList.toggle('active', b.dataset.authTab === (mode === 'signup' ? 'signup' : 'login')));
-  $('#authForm').hidden = mode !== 'login';
-  $('#signupForm').hidden = mode !== 'signup';
-  $('#pinForm').hidden = mode !== 'pin';
-  $('#authPinToggle').hidden = mode === 'signup';
-  $('#authPinToggle').textContent = mode === 'pin' ? 'Use email & password' : 'Quick PIN unlock';
-  $('#authErr').textContent = '';
-  const first = (mode === 'login' ? $('#authEmail') : mode === 'signup' ? $('#signupName') : $('#authPass'));
-  if (first) setTimeout(() => first.focus(), 40);
+// ---------- One-Click Supabase Google OAuth Sign-In ----------
+const GOOGLE_OAUTH_SCOPES = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks';
+
+function initSupabaseClient(url, anonKey) {
+  if (sbClient || !url || !window.supabase?.createClient) return sbClient;
+  const hasRealAnon = Boolean(anonKey && anonKey.length > 20);
+  sbClient = window.supabase.createClient(url, hasRealAnon ? anonKey : 'sb-anon-implicit-mode', {
+    auth: {
+      flowType: 'implicit',
+      persistSession: hasRealAnon,
+      autoRefreshToken: hasRealAnon,
+      detectSessionInUrl: hasRealAnon
+    }
+  });
+  if (hasRealAnon) {
+    sbClient.auth.onAuthStateChange(async (event, session) => {
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.access_token) {
+        if (session.provider_token || session.provider_refresh_token || document.body.classList.contains('locked')) {
+          await establishBackendSession(session).catch(() => {});
+        }
+      }
+    });
+  }
+  return sbClient;
 }
-function showLockScreen() {
+
+async function establishBackendSession(sessionObj) {
+  const res = await fetch('/api/auth/session', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      access_token: sessionObj.access_token,
+      provider_token: sessionObj.provider_token || '',
+      provider_refresh_token: sessionObj.provider_refresh_token || '',
+      expires_in: sessionObj.expires_in || 3500
+    })
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error || 'Google sign-in failed');
+  sessionUser = j.user || null;
+  if (document.body.classList.contains('locked')) {
+    fb('check');
+    unlockDashboard({ justConnectedGoogle: Boolean(j.googleTokensSaved) });
+  } else if (j.googleTokensSaved) {
+    toast('Google Calendar & Tasks permissions updated');
+    runGoogleSync({ silent: false });
+  }
+  return j;
+}
+
+async function startGoogleSignIn() {
+  const btn = $('#googleSignInBtn'), lbl = $('#googleSignInLbl'), errEl = $('#authErr');
+  if (errEl) errEl.textContent = '';
+  fb('tap');
+  if (!lastAuthStatus.supabaseUrl) {
+    const st = await fetch('/api/auth/status', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({}));
+    lastAuthStatus = { ...lastAuthStatus, ...st };
+  }
+  const client = initSupabaseClient(lastAuthStatus.supabaseUrl, lastAuthStatus.supabaseAnonKey);
+  if (!client) {
+    if (errEl) errEl.textContent = 'Supabase client is still loading — please try again in a moment.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (lbl) lbl.textContent = 'Redirecting to Google…';
+  const redirectTo = window.location.origin + (window.location.pathname === '/desk' ? '/desk' : '/');
+  const { error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      scopes: GOOGLE_OAUTH_SCOPES,
+      queryParams: {
+        access_type: 'offline',
+        prompt: 'consent'
+      }
+    }
+  });
+  if (error) {
+    fb('error');
+    if (errEl) errEl.textContent = error.message || 'Could not start Google Sign-In';
+    if (btn) btn.disabled = false;
+    if (lbl) lbl.textContent = 'Continue with Google';
+  }
+}
+
+$('#googleSignInBtn')?.addEventListener('click', () => {
+  startGoogleSignIn().catch(e => {
+    fb('error');
+    const errEl = $('#authErr'), btn = $('#googleSignInBtn'), lbl = $('#googleSignInLbl');
+    if (errEl) errEl.textContent = e.message || 'Could not start Google Sign-In';
+    if (btn) btn.disabled = false;
+    if (lbl) lbl.textContent = 'Continue with Google';
+  });
+});
+
+function showLockScreen(errMsg = '') {
   document.body.classList.add('locked');
   $('#authGate').hidden = false;
-  $('#signupPinWrap').hidden = !lastAuthStatus.pinRequiredForSignup;
-  setAuthMode(lastAuthStatus.hasUsers ? 'login' : 'pin');
+  const btn = $('#googleSignInBtn'), lbl = $('#googleSignInLbl'), errEl = $('#authErr');
+  if (btn) btn.disabled = false;
+  if (lbl) lbl.textContent = 'Continue with Google';
+  if (errEl) errEl.textContent = errMsg;
   clearTimeout(npTimer);
 }
-function unlockDashboard() {
+function unlockDashboard({ justConnectedGoogle = false } = {}) {
   document.body.classList.remove('locked');
   $('#authGate').hidden = true;
   render();
   refreshConnectionDot();
   pollNowPlaying();
   scheduleNpPoll();
-  if (view === 'overview' || view === 'desk') runGoogleSync({ silent: true });
-  const q = new URLSearchParams(location.search);
-  if (q.get('google') === 'connected') { toast('Google account connected! Syncing…'); fb('check'); setTimeout(() => runGoogleSync({ silent: false }), 600); }
-  else if (q.get('google_error')) { toast('Google connection failed: ' + q.get('google_error').replace(/_/g, ' ')); fb('error'); }
-  if (q.get('google') || q.get('google_error')) history.replaceState(null, '', location.pathname + location.hash);
+  if (justConnectedGoogle) {
+    toast('Signed in with Google! Syncing Calendar & Tasks…');
+    runGoogleSync({ silent: false });
+  } else if (view === 'overview' || view === 'desk') {
+    runGoogleSync({ silent: true });
+  }
 }
-document.querySelectorAll('.auth-tabs button').forEach(b => b.onclick = () => { fb('tap'); setAuthMode(b.dataset.authTab); });
-$('#authPinToggle').onclick = () => { fb('tap'); setAuthMode($('#pinForm').hidden ? 'pin' : 'login'); };
-
-function authSubmit(formEl, btnEl, label, endpoint, bodyFn) {
-  formEl.addEventListener('submit', async e => {
-    e.preventDefault();
-    const errEl = $('#authErr'), card = $('#authCard');
-    btnEl.disabled = true; btnEl.textContent = 'Please wait…'; errEl.textContent = '';
-    try {
-      const r = await fetch(endpoint, {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyFn())
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        fb('error');
-        errEl.textContent = j.error || 'Something went wrong';
-        card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
-        return;
-      }
-      fb('check');
-      sessionUser = j.user || null;
-      lastAuthStatus.hasUsers = lastAuthStatus.hasUsers || Boolean(j.user && j.user.email);
-      unlockDashboard();
-    } catch {
-      fb('error');
-      errEl.textContent = 'Connection error — please try again';
-    } finally {
-      btnEl.disabled = false; btnEl.textContent = label;
-    }
-  });
-}
-authSubmit($('#authForm'), $('#authBtn'), 'Sign in', '/api/auth/login', () => ({ email: $('#authEmail').value, password: $('#authEmailPass').value }));
-authSubmit($('#pinForm'), $('#pinBtn'), 'Unlock AION', '/api/auth/login', () => ({ password: $('#authPass').value }));
-authSubmit($('#signupForm'), $('#signupBtn'), 'Create account', '/api/auth/signup', () => ({
-  name: $('#signupName').value, email: $('#signupEmail').value, password: $('#signupPass').value, workspacePin: $('#signupPin').value
-}));
 
 // ---------- Navigation & Desk Mode ----------
 function updateNavIndicator() {
@@ -1700,22 +1733,72 @@ function openBriefModal() {
 
 window.go = go;
 window.parseQuickAdd = parseQuickAdd;
-if (location.search.includes('google_bridge_url')) history.replaceState(null, '', location.pathname + location.hash);
+
+// Capture OAuth redirect fragment BEFORE altering location.hash for view routing
+const initialRawHash = location.hash.slice(1);
+const initialHashParams = new URLSearchParams(initialRawHash);
+const initialSearchParams = new URLSearchParams(location.search);
+const oauthAccessToken = initialHashParams.get('access_token');
+const oauthProviderToken = initialHashParams.get('provider_token');
+const oauthProviderRefreshToken = initialHashParams.get('provider_refresh_token');
+const oauthExpiresIn = initialHashParams.get('expires_in');
+const oauthError = initialHashParams.get('error_description') || initialSearchParams.get('error_description') || initialHashParams.get('error') || initialSearchParams.get('error');
+
+if (oauthAccessToken || oauthError) {
+  history.replaceState(null, '', location.pathname);
+}
 if (location.pathname === '/desk') view = 'desk';
-else { const h = location.hash.slice(1); if (titles[h]) view = h; }
+else if (titles[initialRawHash]) view = initialRawHash;
 document.body.dataset.view = view === 'desk' ? 'overview' : view;
 window.ParticleClouds?.setTheme(view === 'desk' ? 'overview' : view);
 try {
   const savedTheme = localStorage.getItem('aion_theme');
   if (savedTheme) applyTheme(savedTheme, false);
 } catch { /* ignore */ }
+
 (async function boot() {
   try {
     const st = await fetch('/api/auth/status', { credentials: 'same-origin' }).then(r => r.json());
     lastAuthStatus = st;
     sessionUser = st.user || null;
-    if (st.authenticated || !st.required) unlockDashboard();
-    else showLockScreen();
+    const client = initSupabaseClient(st.supabaseUrl, st.supabaseAnonKey);
+
+    if (oauthError) {
+      showLockScreen(decodeURIComponent(oauthError.replace(/\+/g, ' ')));
+      return;
+    }
+    if (oauthAccessToken) {
+      try {
+        await establishBackendSession({
+          access_token: oauthAccessToken,
+          provider_token: oauthProviderToken || '',
+          provider_refresh_token: oauthProviderRefreshToken || '',
+          expires_in: Number(oauthExpiresIn) || 3500
+        });
+        return;
+      } catch (e) {
+        showLockScreen(e.message);
+        return;
+      }
+    }
+    if (st.authenticated || !st.required) {
+      unlockDashboard();
+      return;
+    }
+    // Check if @supabase/supabase-js persisted an active browser session
+    if (client && st.supabaseAnonKey) {
+      const { data } = await client.auth.getSession().catch(() => ({ data: null }));
+      if (data?.session?.access_token) {
+        try {
+          await establishBackendSession(data.session);
+          return;
+        } catch (e) {
+          showLockScreen(e.message);
+          return;
+        }
+      }
+    }
+    showLockScreen();
   } catch {
     showLockScreen();
   }
