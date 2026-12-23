@@ -1,4 +1,4 @@
-/* themes.css — Theme packs for AION.
+/* themes.css — Theme packs & Now Playing visual skins for AION.
  * Owned by Google AI Studio. Themes switch via <html data-theme="...">.
  *
  * THEME CONTRACT — a theme may only override these CSS custom properties
@@ -12,12 +12,545 @@
  * Now Playing widget classes available for styling:
  *   .np-card  .np-backdrop  .np-art  .np-eq  .np-progress  .np-controls  .top-media-pill
  *
- * The default theme "obsidian-glass" lives in style.css :root and needs no overrides.
- * Add new themes below, e.g.:
- *
- * html[data-theme="midnight-oled"] { --bg:#000; --text:#fff; ... }
+ * THEME REGISTRY (for Antigravity theme picker & ParticleClouds.setPaletteOverride):
+ *   1. obsidian-glass  — Default Liquid Glass (style.css :root)       palette: null (per-tab default)
+ *   2. midnight-oled   — True-Black OLED & Ice Chrome                 palette: [[125,211,252],[196,181,253],[94,234,212]]
+ *   3. aurora-frost    — Glacial Borealis & Polar Mint                palette: [[94,234,212],[125,211,252],[110,231,183]]
+ *   4. desert-dune     — Sahara Sandstone & Sunset Gold               palette: [[244,195,106],[242,155,104],[126,196,168]]
+ *   5. cyber-crimson   — Stealth Carbon & Crimson Ember               palette: [[255,122,144],[251,146,60],[103,232,249]]
+ *   6. emerald-noir    — Deep Pine Glass & Champagne Gold             palette: [[110,231,183],[243,208,130],[94,234,212]]
+ *   7. cobalt-atelier  — Midnight Sapphire & Brushed Copper           palette: [[147,197,253],[245,176,118],[103,232,249]]
+ *   8. monolith-zinc   — Anodized Graphite & Signal Amber             palette: [[212,212,216],[251,191,36],[161,161,170]]
  */
 
+/* Ensure --bg propagates to html/body for non-default themes without modifying style.css */
+html[data-theme]:not([data-theme="obsidian-glass"]),
+html[data-theme]:not([data-theme="obsidian-glass"]) body {
+  background: var(--bg);
+}
+
+/* ==========================================================================
+   1. OBSIDIAN GLASS (Default — values come from style.css :root)
+   ========================================================================== */
 html[data-theme="obsidian-glass"] {
   /* default — intentionally empty (values come from style.css :root) */
+}
+
+/* ==========================================================================
+   2. MIDNIGHT OLED — Pitch-black true OLED with crisp ice-chrome accents
+   ========================================================================== */
+html[data-theme="midnight-oled"] {
+  --bg: #000000;
+  --panel: linear-gradient(155deg, rgba(255,255,255,.065), rgba(255,255,255,.018) 38%, rgba(0,0,0,.80));
+  --panel-solid: rgba(6,7,10,.96);
+  --panel-soft: rgba(255,255,255,.036);
+  --border-top: rgba(226,232,240,.22);
+  --border-bot: rgba(255,255,255,.075);
+  --border: rgba(226,232,240,.13);
+  --border-soft: rgba(255,255,255,.075);
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --accent: #c4b5fd;
+  --accent-deep: #8b5cf6;
+  --orange: #7dd3fc;
+  --orange-deep: #38bdf8;
+  --accent2: #5eead4;
+  --high: #fb7185;
+  --medium: #7dd3fc;
+  --low: #5eead4;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(125,211,252,.28), rgba(196,181,253,.26));
+  --pill-border: rgba(186,230,253,.48);
+  --pill-glow: rgba(125,211,252,.24);
+}
+html[data-theme="midnight-oled"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(125,211,252,.28), rgba(196,181,253,.26));
+  --pill-border: rgba(186,230,253,.48);
+  --pill-glow: rgba(125,211,252,.24);
+}
+
+/* ==========================================================================
+   3. AURORA FROST — Deep polar fjord with translucent glacial ice glass
+   ========================================================================== */
+html[data-theme="aurora-frost"] {
+  --bg: #040c14;
+  --panel: linear-gradient(155deg, rgba(186,230,253,.13), rgba(125,211,252,.04) 42%, rgba(6,18,30,.54));
+  --panel-solid: rgba(7,18,29,.90);
+  --panel-soft: rgba(186,230,253,.055);
+  --border-top: rgba(207,250,254,.30);
+  --border-bot: rgba(125,211,252,.11);
+  --border: rgba(165,243,252,.18);
+  --border-soft: rgba(186,230,253,.10);
+  --text: #f0f9ff;
+  --muted: #93b7cc;
+  --accent: #7dd3fc;
+  --accent-deep: #38bdf8;
+  --orange: #5eead4;
+  --orange-deep: #2dd4bf;
+  --accent2: #a5f3fc;
+  --high: #fda4af;
+  --medium: #67e8f9;
+  --low: #a5f3fc;
+  --ok: #6ee7b7;
+  --pill-bg: linear-gradient(135deg, rgba(94,234,212,.32), rgba(125,211,252,.30));
+  --pill-border: rgba(165,243,252,.56);
+  --pill-glow: rgba(94,234,212,.26);
+}
+html[data-theme="aurora-frost"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(94,234,212,.32), rgba(125,211,252,.30));
+  --pill-border: rgba(165,243,252,.56);
+  --pill-glow: rgba(94,234,212,.26);
+}
+
+/* ==========================================================================
+   4. DESERT DUNE — Warm Sahara dusk, smoked bronze & burnished gold
+   ========================================================================== */
+html[data-theme="desert-dune"] {
+  --bg: #110c08;
+  --panel: linear-gradient(155deg, rgba(255,224,185,.11), rgba(244,195,106,.035) 40%, rgba(22,14,9,.54));
+  --panel-solid: rgba(24,16,11,.90);
+  --panel-soft: rgba(255,222,184,.052);
+  --border-top: rgba(255,226,186,.25);
+  --border-bot: rgba(244,195,106,.095);
+  --border: rgba(255,215,168,.16);
+  --border-soft: rgba(255,220,180,.095);
+  --text: #fbf4ea;
+  --muted: #c2ae99;
+  --accent: #f4c36a;
+  --accent-deep: #d99b38;
+  --orange: #f29b68;
+  --orange-deep: #e07642;
+  --accent2: #7ec4a8;
+  --high: #f87171;
+  --medium: #f4c36a;
+  --low: #7ec4a8;
+  --ok: #86efac;
+  --pill-bg: linear-gradient(135deg, rgba(242,155,104,.34), rgba(244,195,106,.30));
+  --pill-border: rgba(244,195,106,.56);
+  --pill-glow: rgba(242,155,104,.26);
+}
+html[data-theme="desert-dune"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(242,155,104,.34), rgba(244,195,106,.30));
+  --pill-border: rgba(244,195,106,.56);
+  --pill-glow: rgba(242,155,104,.26);
+}
+
+/* ==========================================================================
+   5. CYBER CRIMSON — Stealth carbon cockpit with luminous crimson ember
+   ========================================================================== */
+html[data-theme="cyber-crimson"] {
+  --bg: #0b0608;
+  --panel: linear-gradient(155deg, rgba(255,140,160,.10), rgba(255,90,115,.03) 40%, rgba(16,8,12,.56));
+  --panel-solid: rgba(19,9,13,.92);
+  --panel-soft: rgba(255,160,175,.05);
+  --border-top: rgba(255,180,192,.25);
+  --border-bot: rgba(255,90,115,.11);
+  --border: rgba(255,140,160,.16);
+  --border-soft: rgba(255,150,168,.095);
+  --text: #fff3f5;
+  --muted: #c2a4ad;
+  --accent: #ff7a90;
+  --accent-deep: #e11d48;
+  --orange: #fb923c;
+  --orange-deep: #f43f5e;
+  --accent2: #67e8f9;
+  --high: #ff6b81;
+  --medium: #fb923c;
+  --low: #67e8f9;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(255,107,129,.36), rgba(251,146,60,.28));
+  --pill-border: rgba(255,138,158,.58);
+  --pill-glow: rgba(255,107,129,.30);
+}
+html[data-theme="cyber-crimson"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(255,107,129,.36), rgba(251,146,60,.28));
+  --pill-border: rgba(255,138,158,.58);
+  --pill-glow: rgba(255,107,129,.30);
+}
+
+/* ==========================================================================
+   6. EMERALD NOIR — Deep forest obsidian, jade glass & champagne gold
+   ========================================================================== */
+html[data-theme="emerald-noir"] {
+  --bg: #050d0a;
+  --panel: linear-gradient(155deg, rgba(167,243,208,.10), rgba(52,211,153,.03) 40%, rgba(6,18,13,.54));
+  --panel-solid: rgba(8,20,15,.90);
+  --panel-soft: rgba(167,243,208,.048);
+  --border-top: rgba(167,243,208,.25);
+  --border-bot: rgba(52,211,153,.10);
+  --border: rgba(134,239,172,.15);
+  --border-soft: rgba(167,243,208,.09);
+  --text: #eefcf5;
+  --muted: #97baa9;
+  --accent: #6ee7b7;
+  --accent-deep: #10b981;
+  --orange: #f3d082;
+  --orange-deep: #eab308;
+  --accent2: #5eead4;
+  --high: #fb7185;
+  --medium: #f3d082;
+  --low: #5eead4;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(110,231,183,.30), rgba(243,208,130,.26));
+  --pill-border: rgba(167,243,208,.52);
+  --pill-glow: rgba(110,231,183,.24);
+}
+html[data-theme="emerald-noir"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(110,231,183,.30), rgba(243,208,130,.26));
+  --pill-border: rgba(167,243,208,.52);
+  --pill-glow: rgba(110,231,183,.24);
+}
+
+/* ==========================================================================
+   7. COBALT ATELIER — Midnight sapphire, anodized steel & brushed copper
+   ========================================================================== */
+html[data-theme="cobalt-atelier"] {
+  --bg: #060914;
+  --panel: linear-gradient(155deg, rgba(191,219,254,.11), rgba(96,165,250,.035) 42%, rgba(9,14,28,.56));
+  --panel-solid: rgba(10,16,32,.90);
+  --panel-soft: rgba(191,219,254,.05);
+  --border-top: rgba(191,219,254,.26);
+  --border-bot: rgba(96,165,250,.10);
+  --border: rgba(147,197,253,.16);
+  --border-soft: rgba(191,219,254,.095);
+  --text: #f1f5ff;
+  --muted: #9aaace;
+  --accent: #93c5fd;
+  --accent-deep: #3b82f6;
+  --orange: #f5b076;
+  --orange-deep: #f97316;
+  --accent2: #67e8f9;
+  --high: #fb7185;
+  --medium: #f5b076;
+  --low: #67e8f9;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(147,197,253,.32), rgba(245,176,118,.28));
+  --pill-border: rgba(191,219,254,.54);
+  --pill-glow: rgba(147,197,253,.26);
+}
+html[data-theme="cobalt-atelier"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(147,197,253,.32), rgba(245,176,118,.28));
+  --pill-border: rgba(191,219,254,.54);
+  --pill-glow: rgba(147,197,253,.26);
+}
+
+/* ==========================================================================
+   8. MONOLITH ZINC — Anodized warm graphite, bone chrome & signal amber
+   ========================================================================== */
+html[data-theme="monolith-zinc"] {
+  --bg: #0c0c0e;
+  --panel: linear-gradient(155deg, rgba(255,255,255,.09), rgba(255,255,255,.025) 42%, rgba(16,16,20,.58));
+  --panel-solid: rgba(18,18,22,.92);
+  --panel-soft: rgba(255,255,255,.045);
+  --border-top: rgba(244,244,245,.22);
+  --border-bot: rgba(255,255,255,.08);
+  --border: rgba(228,228,231,.14);
+  --border-soft: rgba(255,255,255,.085);
+  --text: #fafafa;
+  --muted: #a1a1aa;
+  --accent: #e4e4e7;
+  --accent-deep: #a1a1aa;
+  --orange: #fbbf24;
+  --orange-deep: #f59e0b;
+  --accent2: #d4d4d8;
+  --high: #f87171;
+  --medium: #fbbf24;
+  --low: #a1a1aa;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(244,244,245,.22), rgba(251,191,36,.24));
+  --pill-border: rgba(244,244,245,.42);
+  --pill-glow: rgba(251,191,36,.18);
+}
+html[data-theme="monolith-zinc"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(244,244,245,.22), rgba(251,191,36,.24));
+  --pill-border: rgba(244,244,245,.42);
+  --pill-glow: rgba(251,191,36,.18);
+}
+
+/* ==========================================================================
+   NOW PLAYING WIDGET — Universal Liquid-Glass Polish & Theme Skins
+   Scoped strictly to:
+     .np-card  .np-backdrop  .np-art  .np-eq  .np-progress
+     .np-controls  .top-media-pill
+   ========================================================================== */
+
+/* Topbar Now Playing mini-pill — adapts cleanly to active theme tokens */
+.top-media-pill {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  box-shadow: 0 6px 20px var(--pill-glow), inset 0 1px .5px rgba(255,255,255,.28);
+  backdrop-filter: blur(12px) saturate(170%);
+  -webkit-backdrop-filter: blur(12px) saturate(170%);
+  transition: transform .18s cubic-bezier(.34,1.56,.64,1), border-color .2s ease, box-shadow .2s ease, filter .2s ease;
+}
+.top-media-pill:hover {
+  border-color: var(--pill-border);
+  background: var(--pill-bg);
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px var(--pill-glow), inset 0 1px .5px rgba(255,255,255,.36);
+}
+.top-media-pill:active {
+  transform: scale(.96);
+}
+
+/* Now Playing Card — ambient aura, depth & active playing state */
+.np-card {
+  transition: border-color .35s ease, box-shadow .35s ease;
+}
+.np-card .streak-badge {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--text);
+  box-shadow: 0 2px 12px var(--pill-glow), inset 0 1px .5px rgba(255,255,255,.24);
+}
+.np-card.playing {
+  border-top-color: var(--pill-border);
+  box-shadow:
+    0 20px 48px rgba(0,0,0,.48),
+    0 0 34px -8px var(--pill-glow),
+    inset 0 1px .5px rgba(255,255,255,.34),
+    inset 0 -1px 0 rgba(255,255,255,.07);
+}
+
+/* Blurred artwork backdrop with edge-softening mask so text contrast stays high */
+.np-backdrop {
+  opacity: .22;
+  filter: blur(40px) saturate(175%) brightness(.92);
+  transition: opacity .6s ease, transform .8s ease;
+  -webkit-mask-image: radial-gradient(ellipse 85% 80% at 24% 40%, rgba(0,0,0,.95) 0%, rgba(0,0,0,.38) 65%, transparent 100%);
+  mask-image: radial-gradient(ellipse 85% 80% at 24% 40%, rgba(0,0,0,.95) 0%, rgba(0,0,0,.38) 65%, transparent 100%);
+}
+.np-card.playing .np-backdrop {
+  opacity: .36;
+  animation: npBackdropDrift 14s ease-in-out infinite alternate;
+}
+@keyframes npBackdropDrift {
+  0%   { transform: scale(1.12) translate3d(0, 0, 0); }
+  100% { transform: scale(1.20) translate3d(6px, -4px, 0); }
+}
+
+/* Album Art Sleeve — tactile glass specular highlight & playing lift */
+.np-art {
+  position: relative;
+  background: var(--pill-bg);
+  border-color: var(--border-top);
+  box-shadow:
+    0 10px 26px rgba(0,0,0,.46),
+    inset 0 1px .5px rgba(255,255,255,.32);
+  transition: transform .32s cubic-bezier(.16,1,.3,1), box-shadow .32s ease, border-color .32s ease;
+}
+.np-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(138deg, rgba(255,255,255,.24) 0%, rgba(255,255,255,.04) 36%, transparent 60%);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
+}
+.np-card.playing .np-art {
+  border-color: var(--pill-border);
+  box-shadow:
+    0 14px 32px rgba(0,0,0,.52),
+    0 0 24px -4px var(--pill-glow),
+    inset 0 1px .5px rgba(255,255,255,.38);
+  transform: translateY(-1px) scale(1.02);
+}
+.np-art img {
+  transition: transform .45s cubic-bezier(.16,1,.3,1);
+}
+.np-card:hover .np-art img {
+  transform: scale(1.04);
+}
+
+/* Equalizer Bars — theme-gradient fill & subtle luminous pulse */
+.np-eq {
+  gap: 3px;
+}
+.np-eq i {
+  background: linear-gradient(to top, var(--accent), var(--orange));
+  transition: opacity .25s ease;
+}
+.np-eq.on i {
+  box-shadow: 0 0 8px var(--pill-glow);
+}
+
+/* Progress Bar — recessed glass groove + luminous playhead tip */
+.np-progress {
+  height: 7px;
+  background: rgba(255,255,255,.09);
+  border: 1px solid var(--border-soft);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,.42);
+  overflow: visible;
+  position: relative;
+}
+.np-progress > div {
+  position: relative;
+  background: linear-gradient(90deg, var(--accent), var(--orange));
+  box-shadow: 0 0 12px var(--pill-glow);
+  transition: width .6s linear;
+}
+.np-card.playing .np-progress > div::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: #ffffff;
+  box-shadow: 0 0 10px var(--orange), 0 0 4px rgba(255,255,255,.9);
+  pointer-events: none;
+}
+
+/* Transport Controls — tactile media deck spacing & theme-matched primary CTA */
+.np-controls {
+  gap: 8px;
+  padding-top: 2px;
+}
+.np-controls .btn {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.np-controls .btn.primary {
+  min-width: 46px;
+  background: linear-gradient(135deg, var(--accent), var(--orange));
+  border-color: rgba(255,255,255,.38);
+  color: #0b0a12;
+  box-shadow: 0 8px 20px var(--pill-glow), inset 0 1px 0 rgba(255,255,255,.48);
+}
+.np-controls .btn.primary:hover {
+  filter: brightness(1.08);
+  background: linear-gradient(135deg, var(--orange), var(--accent));
+  color: #0b0a12;
+  box-shadow: 0 10px 24px var(--pill-glow), inset 0 1px 0 rgba(255,255,255,.52);
+}
+
+/* ==========================================================================
+   PER-THEME NOW PLAYING SKINS
+   ========================================================================== */
+
+/* Midnight OLED — deep black preservation & razor hairline chrome */
+html[data-theme="midnight-oled"] .np-backdrop {
+  opacity: .14;
+  filter: blur(44px) saturate(140%) brightness(.75);
+}
+html[data-theme="midnight-oled"] .np-card.playing .np-backdrop {
+  opacity: .22;
+}
+html[data-theme="midnight-oled"] .np-art {
+  border-radius: 14px;
+  border-color: rgba(226,232,240,.24);
+}
+html[data-theme="midnight-oled"] .np-progress {
+  background: rgba(255,255,255,.07);
+}
+
+/* Aurora Frost — crystalline ice sleeve & northern lights shimmer */
+html[data-theme="aurora-frost"] .np-art {
+  border-radius: 18px;
+  box-shadow:
+    0 12px 28px rgba(4,12,20,.58),
+    0 0 22px -6px rgba(94,234,212,.34),
+    inset 0 1px .5px rgba(224,242,254,.44);
+}
+html[data-theme="aurora-frost"] .np-backdrop {
+  filter: blur(42px) saturate(165%) hue-rotate(-8deg);
+}
+
+/* Desert Dune — warm studio vinyl glow & burnished gold playhead */
+html[data-theme="desert-dune"] .np-art {
+  border-radius: 14px;
+  box-shadow:
+    0 12px 28px rgba(17,12,8,.62),
+    0 0 22px -6px rgba(244,195,106,.30),
+    inset 0 1px .5px rgba(255,232,198,.36);
+}
+html[data-theme="desert-dune"] .np-progress > div {
+  background: linear-gradient(90deg, var(--accent-deep), var(--accent), var(--orange));
+}
+
+/* Cyber Crimson — angular telemetry deck & sharp LED playhead */
+html[data-theme="cyber-crimson"] .np-art {
+  border-radius: 10px;
+  border-color: rgba(255,122,144,.38);
+}
+html[data-theme="cyber-crimson"] .np-progress {
+  border-radius: 4px;
+}
+html[data-theme="cyber-crimson"] .np-progress > div {
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--accent-deep), var(--accent), var(--orange));
+}
+html[data-theme="cyber-crimson"] .np-card.playing .np-progress > div::after {
+  width: 4px;
+  height: 12px;
+  border-radius: 2px;
+  right: -1px;
+}
+html[data-theme="cyber-crimson"] .np-eq i {
+  border-radius: 1px;
+}
+
+/* Emerald Noir — velvet lounge jade & champagne gold */
+html[data-theme="emerald-noir"] .np-art {
+  border-radius: 18px;
+  border-color: rgba(167,243,208,.28);
+}
+html[data-theme="emerald-noir"] .np-progress > div {
+  background: linear-gradient(90deg, var(--accent-deep), var(--accent), var(--orange));
+}
+
+/* Cobalt Atelier — precision sapphire bezel & copper track */
+html[data-theme="cobalt-atelier"] .np-art {
+  border-radius: 14px;
+  border-color: rgba(191,219,254,.30);
+}
+html[data-theme="cobalt-atelier"] .np-progress > div {
+  background: linear-gradient(90deg, var(--accent-deep), var(--accent), var(--orange));
+}
+
+/* Monolith Zinc — understated Leica / Braun industrial minimalism */
+html[data-theme="monolith-zinc"] .np-backdrop {
+  opacity: .16;
+  filter: blur(42px) saturate(65%) brightness(.85);
+}
+html[data-theme="monolith-zinc"] .np-card.playing .np-backdrop {
+  opacity: .24;
+}
+html[data-theme="monolith-zinc"] .np-art {
+  border-radius: 10px;
+  border-color: rgba(244,244,245,.22);
+}
+html[data-theme="monolith-zinc"] .np-progress > div {
+  background: linear-gradient(90deg, #a1a1aa, #f4f4f5 68%, var(--orange));
+}
+html[data-theme="monolith-zinc"] .np-card.playing .np-progress > div::after {
+  width: 3px;
+  height: 11px;
+  border-radius: 1.5px;
+  right: -1px;
+  background: var(--orange);
+  box-shadow: 0 0 8px rgba(251,191,36,.7);
+}
+html[data-theme="monolith-zinc"] .np-eq i {
+  background: linear-gradient(to top, #d4d4d8, var(--orange));
+}
+
+/* Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .np-card.playing .np-backdrop,
+  .np-eq.on i {
+    animation: none !important;
+  }
+  .np-art,
+  .np-art img,
+  .top-media-pill {
+    transition: none !important;
+  }
 }
