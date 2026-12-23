@@ -345,6 +345,218 @@
     }
   }
 
+  // ---------- pattern switcher (6 live background patterns) ----------
+  const VALID_PATTERNS = new Set(['clouds', 'starfield', 'aurora', 'vortex', 'rain', 'constellation']);
+  let pattern = (() => {
+    try {
+      const p = localStorage.getItem('aion_particle_pattern');
+      return VALID_PATTERNS.has(p) ? p : 'clouds';
+    } catch { return 'clouds'; }
+  })();
+
+  // Pre-allocated state for extra patterns (zero GC churn per frame)
+  const STAR_N = 900;
+  const stX = new Float32Array(STAR_N), stY = new Float32Array(STAR_N), stZ = new Float32Array(STAR_N);
+  const stC = new Uint8Array(STAR_N);
+  for (let i = 0; i < STAR_N; i++) {
+    stX[i] = (rand() - 0.5) * 2;
+    stY[i] = (rand() - 0.5) * 2;
+    stZ[i] = 0.08 + rand() * 0.92;
+    stC[i] = i % 3;
+  }
+
+  const NODE_N = 95;
+  const ndX = new Float32Array(NODE_N), ndY = new Float32Array(NODE_N);
+  const ndVx = new Float32Array(NODE_N), ndVy = new Float32Array(NODE_N);
+  const ndC = new Uint8Array(NODE_N);
+  for (let i = 0; i < NODE_N; i++) {
+    ndX[i] = rand(); ndY[i] = rand();
+    ndVx[i] = (rand() - 0.5) * 0.00045;
+    ndVy[i] = (rand() - 0.5) * 0.00045;
+    ndC[i] = i % 3;
+  }
+
+  const RAIN_N = 260;
+  const rnX = new Float32Array(RAIN_N), rnY = new Float32Array(RAIN_N);
+  const rnSp = new Float32Array(RAIN_N), rnLen = new Float32Array(RAIN_N);
+  const rnC = new Uint8Array(RAIN_N);
+  for (let i = 0; i < RAIN_N; i++) {
+    rnX[i] = rand(); rnY[i] = rand();
+    rnSp[i] = 0.004 + rand() * 0.008;
+    rnLen[i] = 16 + rand() * 34;
+    rnC[i] = i % 3;
+  }
+
+  function setPattern(name) {
+    if (!VALID_PATTERNS.has(name)) return;
+    pattern = name;
+    try { localStorage.setItem('aion_particle_pattern', name); } catch {}
+  }
+
+  function drawStarfield(dt, t) {
+    const c0 = curColors[0], c1 = curColors[1], c2 = curColors[2];
+    const cx = W * 0.5 + (mouseActive ? (smoothMouseX - W * 0.5) * 0.06 : 0);
+    const cy = H * 0.5 + (mouseActive ? (smoothMouseY - H * 0.5) * 0.06 : 0);
+    const speed = (dt / 16.67) * 0.0034;
+    const wash = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.72);
+    wash.addColorStop(0, `rgba(${c2[0] | 0},${c2[1] | 0},${c2[2] | 0},0.08)`);
+    wash.addColorStop(0.55, `rgba(${c0[0] | 0},${c0[1] | 0},${c0[2] | 0},0.03)`);
+    wash.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = wash; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+    const limit = W < 480 ? 450 : STAR_N;
+    for (let i = 0; i < limit; i++) {
+      let z = stZ[i] - speed;
+      if (z <= 0.02) { stX[i] = (rand() - 0.5) * 2; stY[i] = (rand() - 0.5) * 2; z = 1; }
+      stZ[i] = z;
+      const k = 0.55 / z;
+      const x = cx + stX[i] * W * k;
+      const y = cy + stY[i] * H * k;
+      if (x < -10 || x > W + 10 || y < -10 || y > H + 10) continue;
+      const col = curColors[stC[i]];
+      const alpha = Math.min(0.88, (1 - z) * 0.95) * (0.75 + 0.25 * Math.sin(t * 4 + i));
+      const sz = Math.max(1, (1 - z) * 2.8);
+      ctx.fillStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${alpha.toFixed(3)})`;
+      ctx.fillRect(x - sz * 0.5, y - sz * 0.5, sz, sz);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  function drawAurora(t) {
+    ctx.globalCompositeOperation = 'lighter';
+    for (let b = 0; b < 3; b++) {
+      const col = curColors[b];
+      const baseY = H * (0.22 + b * 0.16);
+      const amp = H * (0.08 + b * 0.025);
+      const grad = ctx.createLinearGradient(0, baseY - amp * 2, 0, baseY + amp * 2.6);
+      grad.addColorStop(0, `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0)`);
+      grad.addColorStop(0.45, `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0.16)`);
+      grad.addColorStop(0.75, `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0.06)`);
+      grad.addColorStop(1, `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, H);
+      for (let x = 0; x <= W; x += 28) {
+        const y = baseY
+          + Math.sin(x * 0.0045 + t * (1.1 + b * 0.25) + b * 2.1) * amp
+          + Math.cos(x * 0.009 - t * 0.7 + b) * (amp * 0.35);
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(W, H);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Soft shimmer dust inside the ribbons
+    const dust = W < 480 ? 120 : 260;
+    for (let i = 0; i < dust; i++) {
+      const col = curColors[i % 3];
+      const x = ((i * 73.13 + t * 18 * (1 + (i % 3) * 0.3)) % W);
+      const y = H * (0.18 + (i % 7) * 0.09) + Math.sin(x * 0.006 + t + i) * 32;
+      const a = 0.22 + 0.35 * (0.5 + 0.5 * Math.sin(t * 2.4 + i));
+      ctx.fillStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${a.toFixed(3)})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  function drawVortex(t) {
+    const cx = W * 0.5, cy = H * 0.5;
+    const maxR = Math.hypot(W, H) * 0.48;
+    const c0 = curColors[0], c1 = curColors[1], c2 = curColors[2];
+    const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.75);
+    core.addColorStop(0, `rgba(${c1[0] | 0},${c1[1] | 0},${c1[2] | 0},0.13)`);
+    core.addColorStop(0.5, `rgba(${c0[0] | 0},${c0[1] | 0},${c0[2] | 0},0.05)`);
+    core.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = core; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+    const count = W < 480 ? 900 : 2200;
+    for (let i = 0; i < count; i++) {
+      const arm = i % 3;
+      const frac = ((i / count) + (t * 0.035)) % 1;
+      const r = frac * maxR;
+      const theta = frac * 7.8 + arm * (Math.PI * 2 / 3) - t * 0.55 + Math.sin(i * 12.9) * 0.35;
+      let x = cx + Math.cos(theta) * r;
+      let y = cy + Math.sin(theta) * r * 0.72;
+      if (mouseStrength > 0.02) {
+        const dx = x - smoothMouseX, dy = y - smoothMouseY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < CURSOR_R2 && d2 > 1) {
+          const push = (1 - Math.sqrt(d2) / CURSOR_R) * 26 * mouseStrength;
+          x += (dx / Math.sqrt(d2)) * push;
+          y += (dy / Math.sqrt(d2)) * push;
+        }
+      }
+      const col = curColors[arm];
+      const a = Math.sin(frac * Math.PI) * 0.65;
+      ctx.fillStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${a.toFixed(3)})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  function drawRain(dt) {
+    const step = dt / 16.67;
+    const limit = W < 480 ? 120 : RAIN_N;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineWidth = 1.25;
+    for (let i = 0; i < limit; i++) {
+      rnY[i] += rnSp[i] * step;
+      rnX[i] -= rnSp[i] * 0.16 * step;
+      if (rnY[i] > 1.05) { rnY[i] = -0.05; rnX[i] = rand(); }
+      if (rnX[i] < -0.05) rnX[i] = 1.05;
+      const x = rnX[i] * W, y = rnY[i] * H, len = rnLen[i];
+      const col = curColors[rnC[i]];
+      const g = ctx.createLinearGradient(x, y, x - len * 0.16, y + len);
+      g.addColorStop(0, `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0)`);
+      g.addColorStop(1, `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0.46)`);
+      ctx.strokeStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - len * 0.16, y + len);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  function drawConstellation(dt) {
+    const step = dt / 16.67;
+    const limit = W < 480 ? 52 : NODE_N;
+    const linkR = W < 480 ? 115 : 145;
+    const linkR2 = linkR * linkR;
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < limit; i++) {
+      ndX[i] += ndVx[i] * step; ndY[i] += ndVy[i] * step;
+      if (ndX[i] < 0 || ndX[i] > 1) ndVx[i] *= -1;
+      if (ndY[i] < 0 || ndY[i] > 1) ndVy[i] *= -1;
+    }
+    ctx.lineWidth = 1;
+    for (let i = 0; i < limit; i++) {
+      const xi = ndX[i] * W, yi = ndY[i] * H;
+      const col = curColors[ndC[i]];
+      for (let j = i + 1; j < limit; j++) {
+        const dx = xi - ndX[j] * W, dy = yi - ndY[j] * H;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < linkR2) {
+          const a = (1 - Math.sqrt(d2) / linkR) * 0.24;
+          ctx.strokeStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${a.toFixed(3)})`;
+          ctx.beginPath(); ctx.moveTo(xi, yi); ctx.lineTo(ndX[j] * W, ndY[j] * H); ctx.stroke();
+        }
+      }
+      if (mouseStrength > 0.02) {
+        const dx = xi - smoothMouseX, dy = yi - smoothMouseY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < CURSOR_R2) {
+          const a = (1 - Math.sqrt(d2) / CURSOR_R) * 0.42 * mouseStrength;
+          ctx.strokeStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},${a.toFixed(3)})`;
+          ctx.beginPath(); ctx.moveTo(xi, yi); ctx.lineTo(smoothMouseX, smoothMouseY); ctx.stroke();
+        }
+      }
+      ctx.fillStyle = `rgba(${col[0] | 0},${col[1] | 0},${col[2] | 0},0.78)`;
+      ctx.beginPath(); ctx.arc(xi, yi, 2.1, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
   // ---------- main animation loop ----------
   let simTime = 60 * 0.018;
   let lastNow = performance.now();
@@ -357,27 +569,34 @@
     lastNow = now;
     simTime += dt * 0.00034;
 
+    mouseStrength += ((mouseActive ? 1 : 0) - mouseStrength) * 0.095;
+    if (mouseActive) {
+      smoothMouseX += (mouseX - smoothMouseX) * 0.22;
+      smoothMouseY += (mouseY - smoothMouseY) * 0.22;
+    }
+    updateColors(now);
+    ctx.clearRect(0, 0, W, H);
+
+    if (pattern !== 'clouds') {
+      if (pattern === 'starfield') drawStarfield(dt, simTime);
+      else if (pattern === 'aurora') drawAurora(simTime);
+      else if (pattern === 'vortex') drawVortex(simTime);
+      else if (pattern === 'rain') drawRain(dt);
+      else if (pattern === 'constellation') drawConstellation(dt);
+      rafId = requestAnimationFrame(frame);
+      return;
+    }
+
     updateCloudCenters(simTime);
 
     const vel = scrollTarget - scrollCur;
     scrollCur += vel * 0.075;
     wheelImpulse *= 0.91;
     const motion = Math.max(-360, Math.min(360, vel + wheelImpulse));
-
-    // Smoothly track cursor position & fade strength in/out on enter/leave
-    mouseStrength += ((mouseActive ? 1 : 0) - mouseStrength) * 0.095;
-    if (mouseActive) {
-      smoothMouseX += (mouseX - smoothMouseX) * 0.22;
-      smoothMouseY += (mouseY - smoothMouseY) * 0.22;
-    }
     const cursorOn = mouseStrength > 0.015;
-
-    updateColors(now);
 
     const step = (dt / 16.67) * 0.44;
     advectStep(simTime, step, motion * 0.0035, motion * 0.006, activeCount);
-
-    ctx.clearRect(0, 0, W, H);
 
     const effScroll = scrollCur + wheelImpulse * 0.25;
     drawVolumetricLights(effScroll, simTime);
@@ -483,5 +702,5 @@
     morphing = true;
   }
 
-  window.ParticleClouds = { setTheme, setPaletteOverride, get theme() { return themeName; }, get count() { return activeCount; }, radius: RADIUS };
+  window.ParticleClouds = { setTheme, setPaletteOverride, setPattern, get pattern() { return pattern; }, get theme() { return themeName; }, get count() { return activeCount; }, radius: RADIUS };
 })();
