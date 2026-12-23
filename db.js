@@ -12,8 +12,6 @@ const DEFAULTS = {
   daily_calorie_target: '2400',
   daily_protein_target: '160',
   daily_brief: '',
-  google_bridge_url: '',
-  google_bridge_token: '',
   google_client_id: '',
   listenbrainz_user: '',
   lastfm_user: '',
@@ -21,20 +19,25 @@ const DEFAULTS = {
 };
 
 // Settings keys that must never be sent to the browser or into backups
-const HIDDEN_SETTINGS = new Set(['google_bridge_token', 'google_client_secret', 'lastfm_api_key']);
-const SECRET_INPUTS = new Set(['google_bridge_token', 'google_client_secret', 'lastfm_api_key']);
-function publicSettings(raw) {
+const HIDDEN_SETTINGS = new Set(['google_client_secret', 'lastfm_api_key', 'owner_user_id']);
+const SECRET_INPUTS = new Set(['google_client_secret', 'lastfm_api_key']);
+function publicSettings(raw, tokenInfo = null, env = {}) {
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (k.startsWith('kv_table:') || k.startsWith('google_oauth_') || k.startsWith('__') || HIDDEN_SETTINGS.has(k)) continue;
+    if (k.startsWith('kv_table:') || k.startsWith('google_oauth_') || k.startsWith('google_bridge_') || k.startsWith('__') || HIDDEN_SETTINGS.has(k)) continue;
     if (k.startsWith('media_') && k !== 'media_source_pref') continue;
     out[k] = v;
   }
-  out.google_oauth_connected = Boolean(raw.google_oauth_refresh_token);
-  out.google_connected_email = raw.google_oauth_email || '';
-  out.has_google_client_secret = Boolean(raw.google_client_secret);
+  const hasClientId = Boolean(env.GOOGLE_CLIENT_ID || raw.google_client_id);
+  const hasClientSecret = Boolean(env.GOOGLE_CLIENT_SECRET || raw.google_client_secret);
+  out.google_client_id = env.GOOGLE_CLIENT_ID || raw.google_client_id || '';
+  out.has_google_client_secret = hasClientSecret;
+  out.google_refresh_configured = Boolean(hasClientId && hasClientSecret);
+  out.google_oauth_connected = Boolean(tokenInfo ? (tokenInfo.access_token || tokenInfo.refresh_token) : false);
+  out.google_has_refresh_token = Boolean(tokenInfo && tokenInfo.refresh_token);
+  out.google_connected_email = (tokenInfo && tokenInfo.email) || raw.owner_email || '';
+  out.google_token_expires_at = (tokenInfo && tokenInfo.expires_at) || null;
   out.has_lastfm_api_key = Boolean(raw.lastfm_api_key);
-  out.has_bridge_token = Boolean(raw.google_bridge_token);
   return out;
 }
 
@@ -95,15 +98,15 @@ function createDb(envOrFn) {
     return map;
   }
 
-  async function getSettings() {
-    return publicSettings(await getSettingsRaw());
+  async function getSettings(userId = null) {
+    const [raw, tok] = await Promise.all([getSettingsRaw(), getUserGoogleTokens(userId).catch(() => null)]);
+    return publicSettings(raw, tok, getEnv());
   }
 
-  async function updateSettings(b) {
+  async function updateSettings(b, userId = null) {
     const allowed = [
       'savings_goal_name', 'savings_goal', 'monthly_budget', 'savings_current', 'savings_starting',
-      'daily_calorie_target', 'daily_protein_target', 'daily_brief',
-      'google_bridge_url', 'google_bridge_token', 'currency',
+      'daily_calorie_target', 'daily_protein_target', 'daily_brief', 'currency',
       'google_client_id', 'google_client_secret', 'listenbrainz_user', 'lastfm_user', 'lastfm_api_key', 'media_source_pref'
     ];
     const rows = [];
@@ -119,7 +122,7 @@ function createDb(envOrFn) {
       const uniq = Object.values(Object.fromEntries(rows.map(r => [r.key, r])));
       await sb('POST', 'settings', { query: 'on_conflict=key', body: uniq, prefer: 'resolution=merge-duplicates,return=minimal' });
     }
-    return getSettings();
+    return getSettings(userId);
   }
 
   async function setSetting(key, value) {
@@ -232,40 +235,31 @@ function createDb(envOrFn) {
     return { ok: true, created: (rows || []).map(mapTask) };
   }
 
-  async function completeGoogleTask(t) {
-    try {
-      const s = await getSettingsRaw();
-      if (s.google_oauth_refresh_token && t.google_task_id && t.google_list_id) {
-        const tok = await googleAccessToken();
-        if (tok) {
-          await fetch(`https://tasks.googleapis.com/tasks/v1/lists/${enc(t.google_list_id)}/tasks/${enc(t.google_task_id)}`, {
-            method: 'PATCH',
-            signal: AbortSignal.timeout(6000),
-            headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: 'completed' })
-          });
-          return;
-        }
+  async function syncGoogleTaskCompletion(t, completed, userId = null) {
+    if (!t.google_task_id || !t.google_list_id) return;
+    const patchBody = completed
+      ? { status: 'completed', completed: new Date().toISOString() }
+      : { status: 'needsAction', completed: null };
+    const url = `https://tasks.googleapis.com/tasks/v1/lists/${enc(t.google_list_id)}/tasks/${enc(t.google_task_id)}`;
+    for (const forceRefresh of [false, true]) {
+      try {
+        const { accessToken } = await getValidGoogleAccessToken(userId, { forceRefresh });
+        const res = await fetch(url, {
+          method: 'PATCH',
+          signal: AbortSignal.timeout(6000),
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(patchBody)
+        });
+        if (res.status === 401 && !forceRefresh) continue;
+        return;
+      } catch (e) {
+        if (!forceRefresh) console.error('Google Task two-way sync failed:', e.message);
+        return;
       }
-      if (!s.google_bridge_url || !t.google_task_id) return;
-      await fetch(s.google_bridge_url, {
-        method: 'POST',
-        redirect: 'follow',
-        signal: AbortSignal.timeout(4500),
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          token: s.google_bridge_token || '',
-          action: 'complete',
-          listId: t.google_list_id || '',
-          googleTaskId: t.google_task_id
-        })
-      });
-    } catch (e) {
-      console.error('Google Task complete sync failed:', e.message);
     }
   }
 
-  async function updateTask(id, b) {
+  async function updateTask(id, b, userId = null) {
     const t = await getTask(id);
     if (!t) throw err(404, 'task not found');
     const patch = {};
@@ -280,8 +274,8 @@ function createDb(envOrFn) {
     if (Object.keys(patch).length) {
       await sb('PATCH', 'tasks', { query: `id=eq.${enc(id)}`, body: patch, prefer: 'return=minimal' });
     }
-    if (!t.done && patch.completed === true && t.google_task_id) {
-      await completeGoogleTask(t);
+    if (patch.completed !== undefined && Boolean(t.done) !== patch.completed && t.google_task_id) {
+      await syncGoogleTaskCompletion(t, patch.completed, userId);
     }
     return getTask(id);
   }
@@ -298,30 +292,19 @@ function createDb(envOrFn) {
     return sortTasks(eligible).slice(0, 3);
   }
 
-  // ---- Google sync (direct OAuth first, Apps Script bridge as fallback) ----
-  async function syncGoogle() {
-    const s = await getSettingsRaw();
-    let data, mode = 'bridge';
-    if (s.google_oauth_refresh_token) {
-      mode = 'oauth';
-      const tok = await googleAccessToken();
-      data = await fetchGoogleData(tok);
-    } else {
-    const baseUrl = (s.google_bridge_url || '').trim();
-    const token = (s.google_bridge_token || '').trim();
-    if (!baseUrl) throw err(400, 'Google is not connected. Connect your account or set a bridge URL in Settings.');
-    let url;
+  // ---- Direct Google Calendar v3 & Google Tasks v1 Sync (Supabase Google OAuth + silent refresh) ----
+  async function syncGoogle(userId = null) {
+    let tokenInfo = await getValidGoogleAccessToken(userId, { forceRefresh: false });
+    let data;
     try {
-      url = new URL(baseUrl);
-      if (token) url.searchParams.set('token', token);
-    } catch {
-      throw err(400, 'Invalid google_bridge_url');
-    }
-    const resp = await fetch(url.toString(), { redirect: 'follow' });
-    const text = await resp.text();
-    if (!resp.ok) throw err(502, `Google Bridge HTTP ${resp.status}`);
-    try { data = JSON.parse(text); } catch { throw err(502, 'Google Bridge returned non-JSON response'); }
-    if (data.error) throw err(502, `Google Bridge error: ${data.error}`);
+      data = await fetchGoogleData(tokenInfo.accessToken);
+    } catch (e) {
+      if (e.status === 401) {
+        tokenInfo = await getValidGoogleAccessToken(userId, { forceRefresh: true });
+        data = await fetchGoogleData(tokenInfo.accessToken);
+      } else {
+        throw e;
+      }
     }
 
     const tday = today();
@@ -405,7 +388,7 @@ function createDb(envOrFn) {
 
     const syncedAt = new Date().toISOString();
     await setSetting('last_google_sync', syncedAt);
-    return { ok: true, mode, email: s.google_oauth_email || '', syncedAt, eventsCount, tasksCount };
+    return { ok: true, mode: 'supabase_google_oauth', email: tokenInfo.email || '', refreshed: tokenInfo.refreshed, syncedAt, eventsCount, tasksCount };
   }
 
   // ---- finance ----
@@ -1472,7 +1455,7 @@ function createDb(envOrFn) {
     return stored;
   }
 
-  // ---- Google OAuth (direct in-app connection) ----
+  // ---- Supabase Google OAuth tokens (public.user_google_tokens + silent refresh) ----
   async function getGoogleOAuthConfig() {
     const e = getEnv();
     const s = await getSettingsRaw();
@@ -1482,61 +1465,188 @@ function createDb(envOrFn) {
     };
   }
 
-  async function saveGoogleOAuthTokens({ refresh_token, access_token, expires_in, email }) {
-    const rows = [];
-    if (refresh_token) rows.push({ key: 'google_oauth_refresh_token', value: refresh_token });
-    if (access_token) {
-      rows.push({ key: 'google_oauth_access_token', value: access_token });
-      rows.push({ key: 'google_oauth_expires_at', value: String(Date.now() + (Number(expires_in) || 3600) * 1000) });
+  async function claimOrVerifyWorkspaceOwner({ userId, email }) {
+    const e = getEnv();
+    const normEmail = String(email || '').trim().toLowerCase();
+    const allowRaw = String(e.ALLOWED_EMAILS || '').trim();
+    if (allowRaw) {
+      const allowed = allowRaw.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+      if (allowed.length && !allowed.includes(normEmail)) {
+        throw err(403, 'Access denied — this Google account is not in ALLOWED_EMAILS for this workspace.');
+      }
     }
-    if (email) rows.push({ key: 'google_oauth_email', value: email });
-    if (rows.length) await sb('POST', 'settings', { query: 'on_conflict=key', body: rows, prefer: 'resolution=merge-duplicates,return=minimal' });
+    const s = await getSettingsRaw();
+    if (!s.owner_user_id && !s.owner_email) {
+      await sb('POST', 'settings', {
+        query: 'on_conflict=key',
+        body: [
+          { key: 'owner_user_id', value: String(userId) },
+          { key: 'owner_email', value: normEmail }
+        ],
+        prefer: 'resolution=merge-duplicates,return=minimal'
+      });
+      return true;
+    }
+    const matchesId = s.owner_user_id && String(s.owner_user_id) === String(userId);
+    const matchesEmail = s.owner_email && String(s.owner_email).toLowerCase() === normEmail;
+    if (!allowRaw && !matchesId && !matchesEmail) {
+      throw err(403, 'Access denied — this private AION workspace belongs to another Google account.');
+    }
+    if (!s.owner_user_id && matchesEmail && userId) {
+      await setSetting('owner_user_id', String(userId));
+    }
+    return true;
   }
 
-  async function disconnectGoogleOAuth() {
-    await sb('DELETE', 'settings', { query: 'key=like.google_oauth_*' });
+  async function getUserGoogleTokens(userId = null) {
+    let targetId = userId;
+    if (!targetId) {
+      const s = await getSettingsRaw();
+      targetId = s.owner_user_id || null;
+    }
+    try {
+      const query = targetId
+        ? `select=*&user_id=eq.${enc(targetId)}&limit=1`
+        : 'select=*&order=updated_at.desc&limit=1';
+      const rows = await sb('GET', 'user_google_tokens', { query });
+      return (rows && rows[0]) || null;
+    } catch (e) {
+      if (!isMissingTableErr(e)) throw e;
+      sqlMissing.add('user_google_tokens');
+      const rows = await kvRead('user_google_tokens');
+      if (targetId) return rows.find(r => String(r.user_id) === String(targetId)) || null;
+      return rows.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0] || null;
+    }
+  }
+
+  async function saveUserGoogleTokens({ userId, email = '', accessToken = '', refreshToken = '', expiresIn = 3500, scopes = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks' }) {
+    if (!userId) throw err(400, 'userId (auth.uid) is required');
+    const existing = await getUserGoogleTokens(userId).catch(() => null);
+    const now = new Date();
+    const finalAccess = String(accessToken || '').trim() || (existing && existing.access_token) || '';
+    // Never overwrite a valid stored refresh_token with empty/null on subsequent sessions
+    const finalRefresh = String(refreshToken || '').trim() || (existing && existing.refresh_token) || '';
+    const expiresAt = String(accessToken || '').trim()
+      ? new Date(now.getTime() + Math.max(60, Number(expiresIn) || 3500) * 1000).toISOString()
+      : ((existing && existing.expires_at) || null);
+    const row = {
+      user_id: String(userId),
+      email: String(email || (existing && existing.email) || '').trim().toLowerCase(),
+      access_token: finalAccess,
+      refresh_token: finalRefresh,
+      expires_at: expiresAt,
+      scopes: String(scopes || (existing && existing.scopes) || 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks'),
+      updated_at: now.toISOString()
+    };
+    try {
+      const saved = await sb('POST', 'user_google_tokens', {
+        query: 'on_conflict=user_id',
+        body: [row],
+        prefer: 'resolution=merge-duplicates,return=representation'
+      });
+      return (saved && saved[0]) || row;
+    } catch (e) {
+      if (!isMissingTableErr(e)) throw e;
+      sqlMissing.add('user_google_tokens');
+      const cur = await kvRead('user_google_tokens');
+      const idx = cur.findIndex(x => String(x.user_id) === String(userId));
+      if (idx >= 0) cur[idx] = { ...cur[idx], ...row };
+      else cur.push(row);
+      await kvWrite('user_google_tokens', cur);
+      return row;
+    }
+  }
+
+  async function disconnectGoogleOAuth(userId = null) {
+    const existing = await getUserGoogleTokens(userId).catch(() => null);
+    const uid = userId || (existing && existing.user_id);
+    if (!uid) return { ok: true };
+    try {
+      await sb('DELETE', 'user_google_tokens', { query: `user_id=eq.${enc(uid)}` });
+    } catch (e) {
+      if (!isMissingTableErr(e)) throw e;
+      const cur = await kvRead('user_google_tokens');
+      await kvWrite('user_google_tokens', cur.filter(x => String(x.user_id) !== String(uid)));
+    }
     return { ok: true };
   }
 
-  async function googleTokenRequest(params) {
+  async function refreshGoogleAccessToken(refreshToken) {
     const { clientId, clientSecret } = await getGoogleOAuthConfig();
-    if (!clientId || !clientSecret) throw err(400, 'Google OAuth client ID/secret not configured');
+    if (!clientId || !clientSecret) {
+      throw err(400, 'Google access token expired — add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (in Vercel env or Settings → Integrations) to enable automatic background token refresh.');
+    }
     const res = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...params }),
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+        grant_type: 'refresh_token'
+      }),
       signal: AbortSignal.timeout(8000)
     });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw err(502, `Google token error: ${j.error_description || j.error || res.status}`);
+    if (!res.ok || !j.access_token) {
+      throw err(res.status === 400 || res.status === 401 ? 401 : 502, `Google token refresh failed: ${j.error_description || j.error || res.status}`);
+    }
     return j;
   }
 
-  async function connectGoogleWithCode(code, redirectUri) {
-    const tok = await googleTokenRequest({ code, redirect_uri: redirectUri, grant_type: 'authorization_code' });
-    let email = '';
-    try {
-      const u = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', { headers: { Authorization: `Bearer ${tok.access_token}` }, signal: AbortSignal.timeout(5000) });
-      email = ((await u.json()).email) || '';
-    } catch { /* optional */ }
-    await saveGoogleOAuthTokens({ refresh_token: tok.refresh_token, access_token: tok.access_token, expires_in: tok.expires_in, email });
-    return { ok: true, email };
-  }
-
-  async function googleAccessToken() {
-    const s = await getSettingsRaw();
-    if (!s.google_oauth_refresh_token) return null;
-    if (s.google_oauth_access_token && Number(s.google_oauth_expires_at || 0) > Date.now() + 60000) return s.google_oauth_access_token;
-    const tok = await googleTokenRequest({ refresh_token: s.google_oauth_refresh_token, grant_type: 'refresh_token' });
-    await saveGoogleOAuthTokens({ access_token: tok.access_token, expires_in: tok.expires_in });
-    return tok.access_token;
+  async function getValidGoogleAccessToken(userId = null, { forceRefresh = false } = {}) {
+    const row = await getUserGoogleTokens(userId);
+    if (!row || (!row.access_token && !row.refresh_token)) {
+      throw err(400, 'Google Calendar & Tasks not connected yet — sign in with Google to grant access.');
+    }
+    const expMs = row.expires_at ? Date.parse(row.expires_at) : 0;
+    const stillValid = !forceRefresh && row.access_token && expMs > Date.now() + 60000;
+    if (stillValid) {
+      return { accessToken: row.access_token, email: row.email || '', expiresAt: row.expires_at, refreshed: false };
+    }
+    if (!row.refresh_token) {
+      if (!forceRefresh && row.access_token && !expMs) {
+        return { accessToken: row.access_token, email: row.email || '', expiresAt: null, refreshed: false };
+      }
+      throw err(401, 'Google refresh token missing — click "Reconnect Google Permissions" in Settings.');
+    }
+    const tok = await refreshGoogleAccessToken(row.refresh_token);
+    const updated = await saveUserGoogleTokens({
+      userId: row.user_id,
+      email: row.email,
+      accessToken: tok.access_token,
+      refreshToken: tok.refresh_token || row.refresh_token,
+      expiresIn: tok.expires_in || 3600,
+      scopes: tok.scope || row.scopes
+    });
+    return { accessToken: updated.access_token, email: updated.email || '', expiresAt: updated.expires_at, refreshed: true };
   }
 
   async function googleGet(url, token) {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
     const j = await res.json().catch(() => ({}));
+    if (res.status === 401) throw err(401, 'Google access token unauthorized or expired');
     if (!res.ok) throw err(502, `Google API error: ${(j.error && (j.error.message || j.error)) || res.status}`);
     return j;
+  }
+
+  function formatEventInTz(dt, tz) {
+    if (!dt) return { date: '', start: '' };
+    // If Google returns an explicit local offset like 2026-12-24T14:30:00+02:00, slice directly
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(dt) && !dt.endsWith('Z')) {
+      return { date: dt.slice(0, 10), start: dt.slice(11, 16) };
+    }
+    const d = new Date(dt);
+    if (Number.isNaN(d.getTime())) return { date: dt.slice(0, 10), start: '' };
+    try {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
+      }).formatToParts(d).map(p => [p.type, p.value]));
+      const hh = parts.hour === '24' ? '00' : parts.hour;
+      return { date: `${parts.year}-${parts.month}-${parts.day}`, start: `${hh}:${parts.minute}` };
+    } catch {
+      return { date: dt.slice(0, 10), start: dt.slice(11, 16) };
+    }
   }
 
   async function fetchGoogleData(token) {
@@ -1545,22 +1655,28 @@ function createDb(envOrFn) {
     const events = [], tasks = [];
     try {
       const cal = await googleGet(`https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=${enc(new Date(now.getTime() - 12 * 3600000).toISOString())}&timeMax=${enc(max.toISOString())}&singleEvents=true&orderBy=startTime&maxResults=50`, token);
+      const calTz = cal.timeZone || 'UTC';
       for (const ev of (cal.items || [])) {
+        if (ev.status === 'cancelled') continue;
         const st = ev.start || {};
-        const dt = st.dateTime || '';
-        events.push({ id: ev.id, title: ev.summary || '', date: (dt || st.date || '').slice(0, 10), start: dt ? dt.slice(11, 16) : '' });
+        if (st.dateTime) {
+          const { date, start } = formatEventInTz(st.dateTime, st.timeZone || calTz);
+          events.push({ id: ev.id, title: ev.summary || '(No title)', date, start });
+        } else if (st.date) {
+          events.push({ id: ev.id, title: ev.summary || '(No title)', date: st.date.slice(0, 10), start: '' });
+        }
       }
-    } catch (e) { if (!/403|404|disabled/i.test(e.message)) throw e; }
+    } catch (e) { if (e.status === 401 || !/403|404|disabled/i.test(e.message)) throw e; }
     try {
       const lists = await googleGet('https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=10', token);
       for (const l of (lists.items || [])) {
         const ts = await googleGet(`https://tasks.googleapis.com/tasks/v1/lists/${enc(l.id)}/tasks?showCompleted=false&maxResults=50`, token);
         for (const t of (ts.items || [])) {
-          if (t.status === 'completed') continue;
+          if (t.status === 'completed' || t.deleted) continue;
           tasks.push({ googleTaskId: t.id, title: t.title || '', listId: l.id, priority: 'medium', due: t.due ? String(t.due).slice(0, 10) : '' });
         }
       }
-    } catch (e) { if (!/403|404|disabled/i.test(e.message)) throw e; }
+    } catch (e) { if (e.status === 401 || !/403|404|disabled/i.test(e.message)) throw e; }
     return { events, tasks };
   }
 
@@ -1585,8 +1701,7 @@ function createDb(envOrFn) {
       listFocusSessions({ limit: 500 }),
       T.foods.list({ order: [['name', 'asc']] }).catch(() => [])
     ]);
-    // Strip bridge token from exported JSON for safety
-    const safeSettings = publicSettings(settingsMap);
+    const safeSettings = publicSettings(settingsMap, null, getEnv());
     return {
       exported_at: new Date().toISOString(),
       app: 'AION',
@@ -1606,14 +1721,15 @@ function createDb(envOrFn) {
     };
   }
 
-  async function getOverview({ localMedia = null } = {}) {
+  async function getOverview({ localMedia = null, userId = null } = {}) {
     const t = today();
-    const [focus, schedule, finance, habits, s, fitness, countdowns, focusSt, nowPlaying] = await Promise.all([
+    const [focus, schedule, finance, habits, s, tok, fitness, countdowns, focusSt, nowPlaying] = await Promise.all([
       focusQueue(),
       listTasks({ date: t }),
       financeSummary(),
       habitStats(),
       getSettingsRaw(),
+      getUserGoogleTokens(userId).catch(() => null),
       fitnessSummary(t),
       listCountdowns(),
       focusStats(),
@@ -1630,7 +1746,7 @@ function createDb(envOrFn) {
       focus_stats: focusSt,
       now_playing: nowPlaying,
       brief: parseBrief(s.daily_brief),
-      settings: publicSettings(s),
+      settings: publicSettings(s, tok, getEnv()),
       categories: CATEGORIES,
       sqlUpgradeAvailable: sqlMissing.size > 0,
       schemaPending: false
@@ -1653,7 +1769,8 @@ function createDb(envOrFn) {
     listFocusSessions, createFocusSession, deleteFocusSession, focusStats,
     listFoods, createFood, deleteFood,
     getNowPlaying, updateNowPlaying,
-    getGoogleOAuthConfig, connectGoogleWithCode, disconnectGoogleOAuth,
+    getGoogleOAuthConfig, claimOrVerifyWorkspaceOwner,
+    getUserGoogleTokens, saveUserGoogleTokens, getValidGoogleAccessToken, disconnectGoogleOAuth,
     fitnessSummary, exportAll,
     getOverview
   };
