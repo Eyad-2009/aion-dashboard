@@ -1,6 +1,6 @@
 // Personal Command Center — Lightweight PWA Service Worker
 // Caches static UI shell for instant launch; strictly network-only for all /api/* routes.
-const CACHE = 'aion-static-v8';
+const CACHE = 'aion-static-v9';
 const ASSETS = [
   '/',
   '/index.html',
