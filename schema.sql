@@ -138,6 +138,20 @@ CREATE TABLE IF NOT EXISTS public.focus_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_focus_sessions_date ON public.focus_sessions (log_date DESC);
 
+-- 11b. Custom foods (calorie logger food database)
+CREATE TABLE IF NOT EXISTS public.food_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL DEFAULT 'General',
+  serving_label TEXT NOT NULL DEFAULT '100g',
+  serving_grams NUMERIC NOT NULL DEFAULT 100,
+  calories NUMERIC NOT NULL DEFAULT 0,
+  protein_g NUMERIC NOT NULL DEFAULT 0,
+  carbs_g NUMERIC NOT NULL DEFAULT 0,
+  fat_g NUMERIC NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- 12. Default seed settings
 INSERT INTO public.settings (key, value) VALUES
   ('currency', 'EGP'),
