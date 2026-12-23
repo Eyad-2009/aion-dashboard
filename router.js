@@ -76,6 +76,18 @@ async function verifySession(token, env) {
   return null;
 }
 
+// Short-lived OAuth state for Spotify connect flow
+async function signOAuthState(env) {
+  const payload = `sp1.${Date.now() + 10 * 60 * 1000}`;
+  return `${payload}.${await hmacHex(payload, env)}`;
+}
+async function verifyOAuthState(state, env) {
+  const parts = String(state || '').split('.');
+  if (parts.length !== 3 || parts[0] !== 'sp1') return false;
+  if (!Number.isFinite(Number(parts[1])) || Date.now() > Number(parts[1])) return false;
+  return safeEqual(parts[2], await hmacHex(`sp1.${parts[1]}`, env));
+}
+
 function parseCookies(cookieHeader) {
   const out = {};
   if (!cookieHeader) return out;
@@ -259,10 +271,17 @@ R('GET', '/api/google/token', async ({ db, q, uid }) => {
 R('GET', '/api/media/now-playing', async ({ db, lm }) => db.getNowPlaying({ localMedia: lm ? await lm.get() : null }));
 R('POST', '/api/media/now-playing', ({ db, b }) => db.updateNowPlaying(b));
 R('POST', '/api/media/control', async ({ db, b, lm }) => {
-  if (!lm) throw Object.assign(new Error('Media controls only work when AION runs locally on your PC'), { status: 400 });
-  await lm.control(String(b.action || ''));
+  const action = String(b.action || '');
+  const spHandled = await db.controlSpotify(action).catch(e => {
+    if (e.status === 403 || e.status === 404 || e.status === 400) throw e;
+    return false;
+  });
+  if (spHandled) return db.getNowPlaying({ localMedia: lm ? await lm.get() : null });
+  if (!lm) throw Object.assign(new Error('Connect Spotify (Premium) or run AION locally on PC for playback controls'), { status: 400 });
+  await lm.control(action);
   return db.getNowPlaying({ localMedia: await lm.get() });
 });
+R('POST', '/api/spotify/disconnect', ({ db }) => db.disconnectSpotify());
 
 R('GET', '/api/foods', ({ db, q }) => db.listFoods(q));
 R('POST', '/api/foods', ({ db, b }) => db.createFood(b));
@@ -293,10 +312,14 @@ async function handleApiRequest({ method, pathname, query = {}, headers = {}, ra
     headers: { ...baseHeaders, ...extraHeaders },
     body: status === 204 ? '' : JSON.stringify(data)
   });
+  const redirect = location => ({ status: 302, headers: { ...baseHeaders, Location: location }, body: '' });
 
   if (method === 'OPTIONS') return respond(204, null);
 
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const proto = getHeader(headers, 'x-forwarded-proto') || (isHttps ? 'https' : 'http');
+  const host = getHeader(headers, 'x-forwarded-host') || getHeader(headers, 'host') || 'localhost:3000';
+  const reqOrigin = `${proto}://${host}`;
   const sessionCookie = user => signSession(Date.now() + SESSION_MAX_AGE_SEC * 1000, runtimeEnv, user)
     .then(token => ({ 'Set-Cookie': makeCookie(token, SESSION_MAX_AGE_SEC, isHttps) }));
 
@@ -350,9 +373,34 @@ async function handleApiRequest({ method, pathname, query = {}, headers = {}, ra
       });
     }
 
+    // Spotify OAuth callback (public, validated by signed 10-min state)
+    if (method === 'GET' && cleanPath === '/api/spotify/oauth/callback') {
+      if (query.error) return redirect(`${reqOrigin}/?spotify_error=${encodeURIComponent(query.error)}`);
+      if (!(await verifyOAuthState(query.state, runtimeEnv))) return redirect(`${reqOrigin}/?spotify_error=invalid_state`);
+      try {
+        await db.connectSpotifyWithCode(String(query.code || ''), `${reqOrigin}/api/spotify/oauth/callback`);
+      } catch (e) {
+        return redirect(`${reqOrigin}/?spotify_error=${encodeURIComponent(e.message || 'failed')}`);
+      }
+      return redirect(`${reqOrigin}/?spotify=connected`);
+    }
+
     const auth = await getAuth(headers, runtimeEnv, db);
     if (!auth.ok) {
       return respond(401, { error: 'Authentication required', authRequired: true });
+    }
+
+    if (method === 'GET' && cleanPath === '/api/spotify/oauth/start') {
+      const { clientId } = await db.getSpotifyConfig();
+      if (!clientId) return redirect(`${reqOrigin}/?spotify_error=missing_client_id`);
+      const params = new URLSearchParams({
+        response_type: 'code',
+        client_id: clientId,
+        scope: 'user-read-currently-playing user-read-playback-state user-modify-playback-state',
+        redirect_uri: `${reqOrigin}/api/spotify/oauth/callback`,
+        state: await signOAuthState(runtimeEnv)
+      });
+      return redirect(`https://accounts.spotify.com/authorize?${params}`);
     }
 
     const b = parseBody(rawBody);
