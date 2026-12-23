@@ -1,0 +1,11 @@
+.agents/
+.env
+.netlify/
+.vercel/
+data/
+server.js
+schema.sql
+README.md
+*.log
+*.err
+public/App Icon Mark*.jpeg
