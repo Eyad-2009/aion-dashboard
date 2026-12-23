@@ -3,9 +3,10 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Load local .env if present (without overriding existing process.env)
-const envFile = path.join(__dirname, '.env');
-if (fs.existsSync(envFile)) {
+// Load local .env and .env.local if present (without overriding existing process.env)
+for (const name of ['.env', '.env.local']) {
+  const envFile = path.join(__dirname, name);
+  if (!fs.existsSync(envFile)) continue;
   for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
@@ -16,6 +17,12 @@ if (fs.existsSync(envFile)) {
       if (!(k in process.env)) process.env[k] = v;
     }
   }
+}
+
+// Local-only: read Windows media session (Apple Music / device media)
+let localMedia = null;
+if (process.platform === 'win32') {
+  try { localMedia = require('./local-media'); } catch { localMedia = null; }
 }
 
 const { handleApiRequest } = require('./router');
@@ -45,7 +52,8 @@ http.createServer(async (req, res) => {
       query: Object.fromEntries(url.searchParams),
       headers: req.headers,
       rawBody,
-      isHttps
+      isHttps,
+      localMedia
     });
     res.writeHead(result.status, result.headers);
     res.end(result.body);
