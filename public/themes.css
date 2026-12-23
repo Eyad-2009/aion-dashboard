@@ -554,3 +554,136 @@ html[data-theme="monolith-zinc"] .np-eq i {
     transition: none !important;
   }
 }
+
+
+/* ==========================================================================
+   9. ROSE QUARTZ — Velvet rose dusk & warm champagne silk
+   ========================================================================== */
+html[data-theme="rose-quartz"] {
+  --bg: #10080d;
+  --panel: linear-gradient(155deg, rgba(255,196,218,.11), rgba(244,114,182,.035) 42%, rgba(20,10,16,.56));
+  --panel-solid: rgba(22,11,18,.92);
+  --panel-soft: rgba(255,204,224,.05);
+  --border-top: rgba(255,212,230,.28);
+  --border-bot: rgba(244,114,182,.10);
+  --border: rgba(255,190,214,.17);
+  --border-soft: rgba(255,200,220,.10);
+  --text: #fdf2f8;
+  --muted: #c8a8b8;
+  --accent: #f472b6;
+  --accent-deep: #db2777;
+  --orange: #f5c29b;
+  --orange-deep: #e89b72;
+  --accent2: #c4b5fd;
+  --high: #fb7185;
+  --medium: #f5c29b;
+  --low: #c4b5fd;
+  --ok: #6ee7b7;
+  --pill-bg: linear-gradient(135deg, rgba(244,114,182,.34), rgba(245,194,155,.30));
+  --pill-border: rgba(251,182,206,.54);
+  --pill-glow: rgba(244,114,182,.26);
+}
+html[data-theme="rose-quartz"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(244,114,182,.34), rgba(245,194,155,.30));
+  --pill-border: rgba(251,182,206,.54);
+  --pill-glow: rgba(244,114,182,.26);
+}
+
+/* ==========================================================================
+   10. SOLAR FLARE — Deep charcoal volcanic glass & molten amber
+   ========================================================================== */
+html[data-theme="solar-flare"] {
+  --bg: #0c0704;
+  --panel: linear-gradient(155deg, rgba(255,188,118,.11), rgba(249,115,22,.035) 42%, rgba(18,10,5,.58));
+  --panel-solid: rgba(20,12,6,.92);
+  --panel-soft: rgba(255,190,120,.05);
+  --border-top: rgba(255,204,142,.26);
+  --border-bot: rgba(249,115,22,.11);
+  --border: rgba(251,146,60,.18);
+  --border-soft: rgba(255,190,120,.10);
+  --text: #fff7ed;
+  --muted: #c7ab95;
+  --accent: #fb923c;
+  --accent-deep: #ea580c;
+  --orange: #fbbf24;
+  --orange-deep: #f59e0b;
+  --accent2: #fda4af;
+  --high: #f87171;
+  --medium: #fbbf24;
+  --low: #5eead4;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(249,115,22,.38), rgba(251,191,36,.30));
+  --pill-border: rgba(253,186,116,.56);
+  --pill-glow: rgba(249,115,22,.28);
+}
+html[data-theme="solar-flare"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(249,115,22,.38), rgba(251,191,36,.30));
+  --pill-border: rgba(253,186,116,.56);
+  --pill-glow: rgba(249,115,22,.28);
+}
+
+/* ==========================================================================
+   11. AMETHYST MIST — Royal ultraviolet nebula & soft orchid glass
+   ========================================================================== */
+html[data-theme="amethyst-mist"] {
+  --bg: #090612;
+  --panel: linear-gradient(155deg, rgba(216,180,254,.12), rgba(168,85,247,.035) 42%, rgba(14,8,24,.58));
+  --panel-solid: rgba(16,10,28,.92);
+  --panel-soft: rgba(216,180,254,.052);
+  --border-top: rgba(233,213,255,.28);
+  --border-bot: rgba(168,85,247,.11);
+  --border: rgba(216,180,254,.17);
+  --border-soft: rgba(216,180,254,.10);
+  --text: #faf5ff;
+  --muted: #b8a5cc;
+  --accent: #c084fc;
+  --accent-deep: #9333ea;
+  --orange: #e879f9;
+  --orange-deep: #c026d3;
+  --accent2: #67e8f9;
+  --high: #fb7185;
+  --medium: #e879f9;
+  --low: #67e8f9;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(192,132,252,.36), rgba(232,121,249,.30));
+  --pill-border: rgba(233,213,255,.54);
+  --pill-glow: rgba(192,132,252,.28);
+}
+html[data-theme="amethyst-mist"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(192,132,252,.36), rgba(232,121,249,.30));
+  --pill-border: rgba(233,213,255,.54);
+  --pill-glow: rgba(192,132,252,.28);
+}
+
+/* ==========================================================================
+   12. NORDIC SLATE — Minimalist arctic slate & cool titanium blue
+   ========================================================================== */
+html[data-theme="nordic-slate"] {
+  --bg: #080d14;
+  --panel: linear-gradient(155deg, rgba(203,213,225,.11), rgba(148,163,184,.035) 42%, rgba(11,17,26,.58));
+  --panel-solid: rgba(13,20,30,.92);
+  --panel-soft: rgba(203,213,225,.05);
+  --border-top: rgba(226,232,240,.25);
+  --border-bot: rgba(148,163,184,.10);
+  --border: rgba(203,213,225,.16);
+  --border-soft: rgba(203,213,225,.095);
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #93c5fd;
+  --accent-deep: #3b82f6;
+  --orange: #38bdf8;
+  --orange-deep: #0284c7;
+  --accent2: #5eead4;
+  --high: #fb7185;
+  --medium: #38bdf8;
+  --low: #5eead4;
+  --ok: #4ade80;
+  --pill-bg: linear-gradient(135deg, rgba(147,197,253,.30), rgba(56,189,248,.26));
+  --pill-border: rgba(186,230,253,.48);
+  --pill-glow: rgba(56,189,248,.22);
+}
+html[data-theme="nordic-slate"] body[data-view] {
+  --pill-bg: linear-gradient(135deg, rgba(147,197,253,.30), rgba(56,189,248,.26));
+  --pill-border: rgba(186,230,253,.48);
+  --pill-glow: rgba(56,189,248,.22);
+}
