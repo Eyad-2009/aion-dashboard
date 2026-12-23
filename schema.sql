@@ -3,7 +3,7 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 1. Key-value settings (budget, savings goal, nutrition targets, daily_brief, Google Apps Script bridge)
+-- 1. Key-value settings (budget, savings goal, nutrition targets, daily_brief, Google OAuth refresh client config)
 CREATE TABLE IF NOT EXISTS public.settings (
   key TEXT PRIMARY KEY,
   value TEXT
@@ -151,6 +151,40 @@ CREATE TABLE IF NOT EXISTS public.food_items (
   fat_g NUMERIC NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 11c. User Google OAuth tokens (linked to auth.uid() with Row Level Security for silent background refresh)
+CREATE TABLE IF NOT EXISTS public.user_google_tokens (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT,
+  access_token TEXT,
+  refresh_token TEXT,
+  expires_at TIMESTAMPTZ,
+  scopes TEXT DEFAULT 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.user_google_tokens ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own google tokens" ON public.user_google_tokens;
+CREATE POLICY "Users can view own google tokens"
+  ON public.user_google_tokens FOR SELECT
+  USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own google tokens" ON public.user_google_tokens;
+CREATE POLICY "Users can insert own google tokens"
+  ON public.user_google_tokens FOR INSERT
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can update own google tokens" ON public.user_google_tokens;
+CREATE POLICY "Users can update own google tokens"
+  ON public.user_google_tokens FOR UPDATE
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own google tokens" ON public.user_google_tokens;
+CREATE POLICY "Users can delete own google tokens"
+  ON public.user_google_tokens FOR DELETE
+  USING (auth.uid() = user_id);
 
 -- 12. Default seed settings
 INSERT INTO public.settings (key, value) VALUES
