@@ -1,0 +1,23 @@
+/* themes.css — Theme packs for AION.
+ * Owned by Google AI Studio. Themes switch via <html data-theme="...">.
+ *
+ * THEME CONTRACT — a theme may only override these CSS custom properties
+ * (defined in style.css :root). Do not edit JS/HTML; do not rename classes.
+ *   --bg  --panel  --panel-solid  --panel-soft
+ *   --border-top  --border-bot  --border  --border-soft
+ *   --text  --muted  --accent  --accent-deep  --orange  --orange-deep  --accent2
+ *   --high  --medium  --low  --ok
+ *   --pill-bg  --pill-border  --pill-glow
+ *
+ * Now Playing widget classes available for styling:
+ *   .np-card  .np-backdrop  .np-art  .np-eq  .np-progress  .np-controls  .top-media-pill
+ *
+ * The default theme "obsidian-glass" lives in style.css :root and needs no overrides.
+ * Add new themes below, e.g.:
+ *
+ * html[data-theme="midnight-oled"] { --bg:#000; --text:#fff; ... }
+ */
+
+html[data-theme="obsidian-glass"] {
+  /* default — intentionally empty (values come from style.css :root) */
+}
