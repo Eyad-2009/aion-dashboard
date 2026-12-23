@@ -48,7 +48,10 @@ function publicSettings(raw, tokenInfo = null, env = {}) {
 
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const today = () => ymd(new Date());
+const today = () => {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); }
+  catch { return ymd(new Date()); }
+};
 const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
 const err = (status, msg) => Object.assign(new Error(msg), { status });
 const normPri = p => { p = String(p || 'medium').toLowerCase(); if (!(p in PRI)) throw err(400, 'priority must be high|medium|low'); return p; };
@@ -1424,6 +1427,20 @@ function createDb(envOrFn) {
           duration_sec: Math.round((info.duration_ms || (info.duration ? info.duration * 1000 : 0)) / 1000),
           source: 'ListenBrainz', updated_at: new Date().toISOString() };
       }
+      // Fallback to most recent scrobble (ListenBrainz Spotify/Apple Music imports often land in /listens rather than /playing-now)
+      const r2 = await fetch(`https://api.listenbrainz.org/1/user/${enc(user)}/listens?count=1`, { signal: AbortSignal.timeout(3500) });
+      const j2 = await r2.json();
+      const l2 = j2.payload && j2.payload.listens && j2.payload.listens[0];
+      if (l2 && l2.track_metadata) {
+        const m = l2.track_metadata, info = m.additional_info || {};
+        const dur = Math.round((info.duration_ms || (info.duration ? info.duration * 1000 : 0)) / 1000);
+        const listenedAtMs = (l2.listened_at || 0) * 1000;
+        const recent = listenedAtMs > 0 && (Date.now() - listenedAtMs) < 10 * 60 * 1000;
+        if (recent) {
+          return { title: m.track_name || '', artist: m.artist_name || '', album: m.release_name || '', is_playing: false,
+            duration_sec: dur, source: 'ListenBrainz', updated_at: new Date(listenedAtMs).toISOString() };
+        }
+      }
     } catch { /* ignore */ }
     return null;
   }
@@ -1862,8 +1879,8 @@ function createDb(envOrFn) {
     };
   }
 
-  async function getOverview({ localMedia = null, userId = null } = {}) {
-    const t = today();
+  async function getOverview({ localMedia = null, userId = null, date = null } = {}) {
+    const t = normDate(date) || today();
     const [focus, schedule, finance, habits, s, tok, fitness, countdowns, focusSt, nowPlaying] = await Promise.all([
       focusQueue(),
       listTasks({ date: t }),
