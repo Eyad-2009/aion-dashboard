@@ -1,0 +1,12 @@
+{
+  "name": "command-center",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Personal Command Center: planner, finance (EGP), habits, Google Sync. Zero dependencies, Supabase REST + Cloudflare Pages Functions.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
