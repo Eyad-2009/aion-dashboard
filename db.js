@@ -42,6 +42,7 @@ function publicSettings(raw, tokenInfo = null, env = {}) {
   out.has_spotify_client_secret = Boolean(env.SPOTIFY_CLIENT_SECRET || raw.spotify_client_secret);
   out.spotify_connected = Boolean(raw.spotify_oauth_refresh_token);
   out.spotify_user = raw.spotify_oauth_user || '';
+  out.spotify_last_error = raw.spotify_oauth_last_error || '';
   out.has_lastfm_api_key = Boolean(raw.lastfm_api_key);
   return out;
 }
@@ -1543,7 +1544,15 @@ function createDb(envOrFn) {
           signal: AbortSignal.timeout(4000)
         });
       }
-      if (res.status === 204 || !res.ok) return null;
+      if (res.status === 204) return null;
+      if (res.status === 403) {
+        const txt = await res.text().catch(() => '');
+        const msg = /premium/i.test(txt) ? 'Spotify Web API requires Spotify Premium (HTTP 403)' : 'Spotify Web API access denied (HTTP 403)';
+        await setSetting('spotify_oauth_last_error', msg).catch(() => {});
+        return null;
+      }
+      if (!res.ok) return null;
+      await setSetting('spotify_oauth_last_error', '').catch(() => {});
       const j = await res.json().catch(() => null);
       if (!j || !j.item) return null;
       const it = j.item;
