@@ -1145,7 +1145,7 @@ const txFormCompact = (cats) => `<form class="stack" data-form="tx">
 // ---------- views ----------
 const views = {
   async overview() {
-    const o = await api('GET', '/api/overview'), f = o.finance, fit = o.fitness || { calories: 0, calorie_target: 2400, protein_g: 0, protein_target: 160, today_workouts: [] };
+    const o = await api('GET', '/api/overview?date=' + TODAY()), f = o.finance, fit = o.fitness || { calories: 0, calorie_target: 2400, protein_g: 0, protein_target: 160, today_workouts: [] };
     todayScheduleCache = o.schedule; focusCache = o.focus; focusStatsCache = o.focus_stats || focusStatsCache;
     if (o.now_playing) setNowPlaying(o.now_playing);
     const done = o.habits.filter(h => h.doneToday).length, best = Math.max(0, ...o.habits.map(h => h.current));
@@ -1231,7 +1231,7 @@ const views = {
   },
 
   async desk() {
-    const o = await api('GET', '/api/overview');
+    const o = await api('GET', '/api/overview?date=' + TODAY());
     todayScheduleCache = o.schedule; focusCache = o.focus; focusStatsCache = o.focus_stats || focusStatsCache;
     if (o.now_playing) { nowPlaying = o.now_playing; npFetchedAt = Date.now(); npSig = `${nowPlaying.title}|${nowPlaying.artist}|${nowPlaying.is_playing}|${nowPlaying.artwork_url}|${nowPlaying.controllable}`; updateTopMediaPill(); }
     const schedInfo = computeNextScheduleEvent(o.schedule);
