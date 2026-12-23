@@ -13,18 +13,19 @@ const DEFAULTS = {
   daily_protein_target: '160',
   daily_brief: '',
   google_client_id: '',
+  spotify_client_id: '',
   listenbrainz_user: '',
   lastfm_user: '',
   media_source_pref: 'auto'
 };
 
 // Settings keys that must never be sent to the browser or into backups
-const HIDDEN_SETTINGS = new Set(['google_client_secret', 'lastfm_api_key', 'owner_user_id']);
-const SECRET_INPUTS = new Set(['google_client_secret', 'lastfm_api_key']);
+const HIDDEN_SETTINGS = new Set(['google_client_secret', 'spotify_client_secret', 'lastfm_api_key', 'owner_user_id']);
+const SECRET_INPUTS = new Set(['google_client_secret', 'spotify_client_secret', 'lastfm_api_key']);
 function publicSettings(raw, tokenInfo = null, env = {}) {
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (k.startsWith('kv_table:') || k.startsWith('google_oauth_') || k.startsWith('google_bridge_') || k.startsWith('__') || HIDDEN_SETTINGS.has(k)) continue;
+    if (k.startsWith('kv_table:') || k.startsWith('google_oauth_') || k.startsWith('google_bridge_') || k.startsWith('spotify_oauth_') || k.startsWith('__') || HIDDEN_SETTINGS.has(k)) continue;
     if (k.startsWith('media_') && k !== 'media_source_pref') continue;
     out[k] = v;
   }
@@ -37,6 +38,10 @@ function publicSettings(raw, tokenInfo = null, env = {}) {
   out.google_has_refresh_token = Boolean(tokenInfo && tokenInfo.refresh_token);
   out.google_connected_email = (tokenInfo && tokenInfo.email) || raw.owner_email || '';
   out.google_token_expires_at = (tokenInfo && tokenInfo.expires_at) || null;
+  out.spotify_client_id = env.SPOTIFY_CLIENT_ID || raw.spotify_client_id || '';
+  out.has_spotify_client_secret = Boolean(env.SPOTIFY_CLIENT_SECRET || raw.spotify_client_secret);
+  out.spotify_connected = Boolean(raw.spotify_oauth_refresh_token);
+  out.spotify_user = raw.spotify_oauth_user || '';
   out.has_lastfm_api_key = Boolean(raw.lastfm_api_key);
   return out;
 }
@@ -107,7 +112,8 @@ function createDb(envOrFn) {
     const allowed = [
       'savings_goal_name', 'savings_goal', 'monthly_budget', 'savings_current', 'savings_starting',
       'daily_calorie_target', 'daily_protein_target', 'daily_brief', 'currency',
-      'google_client_id', 'google_client_secret', 'listenbrainz_user', 'lastfm_user', 'lastfm_api_key', 'media_source_pref'
+      'google_client_id', 'google_client_secret', 'spotify_client_id', 'spotify_client_secret',
+      'listenbrainz_user', 'lastfm_user', 'lastfm_api_key', 'media_source_pref'
     ];
     const rows = [];
     for (const k of allowed) {
@@ -1435,7 +1441,138 @@ function createDb(envOrFn) {
     return null;
   }
 
+  // ---- Spotify Web API OAuth 2.0, Now Playing & Playback Controls ----
+  async function getSpotifyConfig() {
+    const e = getEnv();
+    const s = await getSettingsRaw();
+    return {
+      clientId: String(e.SPOTIFY_CLIENT_ID || s.spotify_client_id || '').trim(),
+      clientSecret: String(e.SPOTIFY_CLIENT_SECRET || s.spotify_client_secret || '').trim()
+    };
+  }
+
+  async function saveSpotifyTokens({ access_token, refresh_token, expires_in, user }) {
+    const rows = [];
+    if (refresh_token) rows.push({ key: 'spotify_oauth_refresh_token', value: refresh_token });
+    if (access_token) {
+      rows.push({ key: 'spotify_oauth_access_token', value: access_token });
+      rows.push({ key: 'spotify_oauth_expires_at', value: String(Date.now() + Math.max(60, Number(expires_in) || 3500) * 1000) });
+    }
+    if (user) rows.push({ key: 'spotify_oauth_user', value: String(user) });
+    if (rows.length) {
+      await sb('POST', 'settings', { query: 'on_conflict=key', body: rows, prefer: 'resolution=merge-duplicates,return=minimal' });
+    }
+  }
+
+  async function disconnectSpotify() {
+    await sb('DELETE', 'settings', { query: 'key=like.spotify_oauth_*' });
+    return { ok: true };
+  }
+
+  async function spotifyTokenRequest(params) {
+    const { clientId, clientSecret } = await getSpotifyConfig();
+    if (!clientId || !clientSecret) throw err(400, 'Spotify Client ID and Client Secret are not configured');
+    const auth = btoa(`${clientId}:${clientSecret}`);
+    const res = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(params),
+      signal: AbortSignal.timeout(8000)
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw err(502, `Spotify token error: ${j.error_description || j.error || res.status}`);
+    return j;
+  }
+
+  async function connectSpotifyWithCode(code, redirectUri) {
+    const tok = await spotifyTokenRequest({ code, redirect_uri: redirectUri, grant_type: 'authorization_code' });
+    let user = '';
+    try {
+      const me = await fetch('https://api.spotify.com/v1/me', {
+        headers: { Authorization: `Bearer ${tok.access_token}` },
+        signal: AbortSignal.timeout(5000)
+      });
+      const u = await me.json().catch(() => ({}));
+      user = u.display_name || u.email || u.id || '';
+    } catch { /* optional */ }
+    await saveSpotifyTokens({ access_token: tok.access_token, refresh_token: tok.refresh_token, expires_in: tok.expires_in, user });
+    return { ok: true, user };
+  }
+
+  async function getValidSpotifyToken(forceRefresh = false) {
+    const s = await getSettingsRaw();
+    if (!s.spotify_oauth_refresh_token) return null;
+    if (!forceRefresh && s.spotify_oauth_access_token && Number(s.spotify_oauth_expires_at || 0) > Date.now() + 60000) {
+      return s.spotify_oauth_access_token;
+    }
+    const tok = await spotifyTokenRequest({ refresh_token: s.spotify_oauth_refresh_token, grant_type: 'refresh_token' });
+    await saveSpotifyTokens({ access_token: tok.access_token, refresh_token: tok.refresh_token, expires_in: tok.expires_in });
+    return tok.access_token;
+  }
+
+  async function fetchSpotifyNowPlaying() {
+    const tok = await getValidSpotifyToken(false).catch(() => null);
+    if (!tok) return null;
+    try {
+      let res = await fetch('https://api.spotify.com/v1/me/player/currently-playing', {
+        headers: { Authorization: `Bearer ${tok}` },
+        signal: AbortSignal.timeout(4000)
+      });
+      if (res.status === 401) {
+        const fresh = await getValidSpotifyToken(true).catch(() => null);
+        if (!fresh) return null;
+        res = await fetch('https://api.spotify.com/v1/me/player/currently-playing', {
+          headers: { Authorization: `Bearer ${fresh}` },
+          signal: AbortSignal.timeout(4000)
+        });
+      }
+      if (res.status === 204 || !res.ok) return null;
+      const j = await res.json().catch(() => null);
+      if (!j || !j.item) return null;
+      const it = j.item;
+      return {
+        title: it.name || '',
+        artist: Array.isArray(it.artists) ? it.artists.map(a => a.name).join(', ') : '',
+        album: (it.album && it.album.name) || '',
+        artwork_url: (it.album && it.album.images && it.album.images[0] && it.album.images[0].url) || '',
+        spotify_url: (it.external_urls && it.external_urls.spotify) || '',
+        apple_music_url: '',
+        is_playing: Boolean(j.is_playing),
+        duration_sec: Math.round((it.duration_ms || 0) / 1000),
+        position_sec: Math.round((j.progress_ms || 0) / 1000),
+        source: 'Spotify',
+        controllable: true,
+        updated_at: new Date().toISOString()
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function controlSpotify(action) {
+    const tok = await getValidSpotifyToken(false);
+    if (!tok) return false;
+    let method = 'POST', url = '';
+    if (action === 'next') url = 'https://api.spotify.com/v1/me/player/next';
+    else if (action === 'prev') url = 'https://api.spotify.com/v1/me/player/previous';
+    else if (action === 'play_pause') {
+      const cur = await fetchSpotifyNowPlaying();
+      method = 'PUT';
+      url = cur && cur.is_playing ? 'https://api.spotify.com/v1/me/player/pause' : 'https://api.spotify.com/v1/me/player/play';
+    } else {
+      throw err(400, 'action must be play_pause|next|prev');
+    }
+    const res = await fetch(url, { method, headers: { Authorization: `Bearer ${tok}` }, signal: AbortSignal.timeout(5000) });
+    if (res.status === 403) throw err(403, 'Spotify playback controls require Spotify Premium');
+    if (res.status === 404) throw err(404, 'No active Spotify device found — start playing on a device first');
+    return true;
+  }
+
   async function getNowPlaying({ localMedia = null, quick = false } = {}) {
+    if (!quick) {
+      const sp = await fetchSpotifyNowPlaying();
+      if (sp && sp.title && sp.is_playing) return withLive(sp);
+    }
     if (localMedia && localMedia.title) {
       const t = await enrichAppleMusic({ ...localMedia, updated_at: new Date().toISOString(), controllable: true });
       if (t.is_playing) return withLive(t);
@@ -1451,6 +1588,10 @@ function createDb(envOrFn) {
     }
     const stored = withLive(await readStoredTrack());
     if (!stored.idle) return stored;
+    if (!quick) {
+      const spPaused = await fetchSpotifyNowPlaying();
+      if (spPaused && spPaused.title) return withLive(spPaused);
+    }
     if (localMedia && localMedia.title) return withLive(await enrichAppleMusic({ ...localMedia, updated_at: new Date().toISOString(), controllable: true }));
     return stored;
   }
@@ -1769,6 +1910,7 @@ function createDb(envOrFn) {
     listFocusSessions, createFocusSession, deleteFocusSession, focusStats,
     listFoods, createFood, deleteFood,
     getNowPlaying, updateNowPlaying,
+    getSpotifyConfig, connectSpotifyWithCode, disconnectSpotify, controlSpotify,
     getGoogleOAuthConfig, claimOrVerifyWorkspaceOwner,
     getUserGoogleTokens, saveUserGoogleTokens, getValidGoogleAccessToken, disconnectGoogleOAuth,
     fitnessSummary, exportAll,
