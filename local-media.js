@@ -60,8 +60,9 @@ async function get() {
     try {
       const out = await runPs(PS_READ);
       const j = out ? JSON.parse(out) : {};
-      const value = j && j.title ? {
-        title: String(j.title), artist: String(j.artist || ''), album: String(j.album || ''),
+      const title = String(j?.title || '').trim();
+      const value = (title && title.toLowerCase() !== 'not playing') ? {
+        title, artist: String(j.artist || ''), album: String(j.album || ''),
         is_playing: j.status === 'Playing',
         duration_sec: Number(j.duration_sec) || 0, position_sec: Number(j.position_sec) || 0,
         source: sourceName(j.app)
