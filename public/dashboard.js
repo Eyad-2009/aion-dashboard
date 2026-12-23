@@ -338,6 +338,23 @@ function openWebhookGuide() {
 const copyText = txt => navigator.clipboard?.writeText(txt).then(() => toast('Copied'));
 
 const SETTINGS_TABS = [['integrations', 'Integrations'], ['account', 'Account'], ['prefs', 'Preferences'], ['data', 'Data & API']];
+const THEMES = [
+  { id: 'obsidian-glass', name: 'Obsidian Glass', sub: 'Default Liquid Glass', sw: ['#a78bfa', '#fb923c', '#07080C'], palette: null },
+  { id: 'midnight-oled', name: 'Midnight OLED', sub: 'True-Black & Ice Chrome', sw: ['#7dd3fc', '#c4b5fd', '#000000'], palette: [[125,211,252],[196,181,253],[94,234,212]] },
+  { id: 'aurora-frost', name: 'Aurora Frost', sub: 'Glacial Borealis & Mint', sw: ['#5eead4', '#7dd3fc', '#040c14'], palette: [[94,234,212],[125,211,252],[110,231,183]] },
+  { id: 'desert-dune', name: 'Desert Dune', sub: 'Sahara Sandstone & Gold', sw: ['#f4c36a', '#f29b68', '#110c08'], palette: [[244,195,106],[242,155,104],[126,196,168]] },
+  { id: 'cyber-crimson', name: 'Cyber Crimson', sub: 'Stealth Carbon & Ember', sw: ['#ff7a90', '#fb923c', '#0b0608'], palette: [[255,122,144],[251,146,60],[103,232,249]] },
+  { id: 'emerald-noir', name: 'Emerald Noir', sub: 'Deep Pine & Champagne', sw: ['#6ee7b7', '#f3d082', '#05100c'], palette: [[110,231,183],[243,208,130],[94,234,212]] },
+  { id: 'cobalt-atelier', name: 'Cobalt Atelier', sub: 'Sapphire & Copper', sw: ['#93c5fd', '#f5b076', '#060a16'], palette: [[147,197,253],[245,176,118],[103,232,249]] },
+  { id: 'monolith-zinc', name: 'Monolith Zinc', sub: 'Graphite & Signal Amber', sw: ['#d4d4d8', '#fbbf24', '#09090b'], palette: [[212,212,216],[251,191,36],[161,161,170]] }
+];
+function applyTheme(id, persist = true) {
+  const t = THEMES.find(x => x.id === id) || THEMES[0];
+  document.documentElement.dataset.theme = t.id;
+  window.ParticleClouds?.setPaletteOverride?.(t.palette);
+  if (persist) { try { localStorage.setItem('aion_theme', t.id); } catch {} }
+  return t;
+}
 
 async function settingsTabHtml(tab) {
   if (tab === 'integrations') {
@@ -431,8 +448,11 @@ async function settingsTabHtml(tab) {
     <div class="set-sec"><b>Targets & Budget</b>
       <div class="row wrap" style="gap:8px;margin-top:8px"><button type="button" class="btn sm" data-s="targets">Daily nutrition targets</button><button type="button" class="btn sm" data-s="budget">Monthly budget & savings</button></div>
     </div>
-    <div class="set-sec"><b>Appearance</b>
-      <p class="muted" style="font-size:12.5px;margin-top:6px">Active theme: <b>${esc(theme === 'obsidian-glass' ? 'Obsidian Liquid Glass' : theme)}</b>. More theme packs are coming in the design phase.</p>
+    <div class="set-sec"><b>Appearance & Themes</b>
+      <div class="theme-grid" style="margin-top:6px">${THEMES.map(t => `<button type="button" class="theme-chip ${t.id === theme ? 'active' : ''}" data-theme-id="${t.id}">
+        <span class="theme-sw">${t.sw.map(c => `<i style="background:${c}"></i>`).join('')}</span>
+        <span class="theme-txt"><b>${esc(t.name)}</b><small>${esc(t.sub)}</small></span>
+      </button>`).join('')}</div>
     </div>`;
   }
   const ov = await api('GET', '/api/overview').catch(() => ({}));
@@ -472,6 +492,12 @@ async function openSettingsModal(tab = 'integrations') {
     exportJson, exportCsv, webhooks: openWebhookGuide
   };
   root.querySelectorAll('[data-s]').forEach(b => { const fn = on[b.dataset.s]; if (fn) b.onclick = act(fn); });
+  root.querySelectorAll('[data-theme-id]').forEach(b => b.onclick = () => {
+    const t = applyTheme(b.dataset.themeId, true);
+    fb('tap');
+    root.querySelectorAll('[data-theme-id]').forEach(x => x.classList.toggle('active', x.dataset.themeId === t.id));
+    toast(`Theme: ${t.name}`);
+  });
   const F = window.AionFeedback;
   $('#fbSoundToggle')?.addEventListener('change', e => { F?.setSound(e.target.checked); if (e.target.checked) fb('tap'); });
   $('#fbHapticsToggle')?.addEventListener('change', e => { F?.setHaptics(e.target.checked); if (e.target.checked) fb('tap'); });
@@ -1680,7 +1706,7 @@ document.body.dataset.view = view === 'desk' ? 'overview' : view;
 window.ParticleClouds?.setTheme(view === 'desk' ? 'overview' : view);
 try {
   const savedTheme = localStorage.getItem('aion_theme');
-  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+  if (savedTheme) applyTheme(savedTheme, false);
 } catch { /* ignore */ }
 (async function boot() {
   try {
