@@ -183,7 +183,7 @@ async function getAuth(headers, env, db) {
 const routes = [];
 const R = (m, p, fn) => routes.push([m, new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '/?$'), fn]);
 
-R('GET', '/api/overview', async ({ db, lm, uid }) => db.getOverview({ localMedia: lm ? await lm.get() : null, userId: uid }));
+R('GET', '/api/overview', async ({ db, q, lm, uid }) => db.getOverview({ localMedia: lm ? await lm.get() : null, userId: uid, date: q.date }));
 R('GET', '/api/export', ({ db }) => db.exportAll());
 
 R('GET', '/api/tasks', ({ db, q }) => db.listTasks(q));
