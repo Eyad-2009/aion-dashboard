@@ -16,9 +16,11 @@
   };
 
   const MAX_COUNT = 9600;                       // lush 9.6k desktop pool (smooth 60fps on Iris Xe)
-  const MOBILE_COUNT = 4000;                    // 4k mobile pool (<768px)
+  const MOBILE_COUNT = 4000;                    // 4k tablet pool (480..767px)
+  const PHONE_COUNT = 2800;                     // iPhone-sized viewports (<480px)
   const COUNT = MAX_COUNT;
-  let activeCount = (window.innerWidth || 1280) < 768 ? MOBILE_COUNT : MAX_COUNT;
+  const countFor = w => (w < 480 ? PHONE_COUNT : w < 768 ? MOBILE_COUNT : MAX_COUNT);
+  let activeCount = countFor(window.innerWidth || 1280);
 
   const RADIUS = 1.05;                          // slightly larger pinpoint for lush density
   const DIAM = RADIUS * 2;
@@ -237,7 +239,7 @@
     dpr = Math.min(1.5, window.devicePixelRatio || 1);
     W = window.innerWidth || document.documentElement.clientWidth || 1280;
     H = window.innerHeight || document.documentElement.clientHeight || 800;
-    activeCount = W < 768 ? MOBILE_COUNT : MAX_COUNT;
+    activeCount = countFor(W);
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -346,8 +348,11 @@
   // ---------- main animation loop ----------
   let simTime = 60 * 0.018;
   let lastNow = performance.now();
+  let rafId = 0;
 
   function frame(now) {
+    rafId = 0;
+    if (document.hidden) return; // paused while backgrounded (saves battery); resumed on visibilitychange
     const dt = Math.min(40, Math.max(8, now - lastNow));
     lastNow = now;
     simTime += dt * 0.00034;
@@ -454,12 +459,29 @@
     }
     ctx.globalCompositeOperation = 'source-over';
 
-    requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(frame);
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !rafId) {
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(frame);
+    }
+  });
 
   window.addEventListener('resize', resize, { passive: true });
   resize();
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 
-  window.ParticleClouds = { setTheme, get theme() { return themeName; }, get count() { return activeCount; }, radius: RADIUS };
+  // Optional theme hook: override the 3-color palette with an [[r,g,b],[r,g,b],[r,g,b]] triplet (or null to reset)
+  function setPaletteOverride(rgbTriplet) {
+    if (!rgbTriplet) { toColors = toRgbSet(themeName); }
+    else if (Array.isArray(rgbTriplet) && rgbTriplet.length === 3) { toColors = rgbTriplet.map(c => c.slice()); }
+    else return;
+    fromColors = curColors.map(c => c.slice());
+    morphStart = performance.now();
+    morphing = true;
+  }
+
+  window.ParticleClouds = { setTheme, setPaletteOverride, get theme() { return themeName; }, get count() { return activeCount; }, radius: RADIUS };
 })();
