@@ -1,6 +1,10 @@
 # AION Personal Command Center — AI Studio & Agent Handoff
 
-This file is the shared context bridge between **Google AI Studio** and **Antigravity**.
+This file is the shared context bridge between **Google AI Studio** (`Eyad-2009/aion-dashboard-studio`) and **Antigravity** (`Eyad-2009/aion-dashboard`).
+
+## Two-Repo Workflow
+- **Production Repo:** `Eyad-2009/aion-dashboard` (`main`) — protected source of truth managed by Antigravity.
+- **AI Studio Repo (`studio`):** `Eyad-2009/aion-dashboard-studio` (`main`) — safe sandbox repo for Google AI Studio. Changes here are reviewed and selectively merged into `Eyad-2009/aion-dashboard` without overwriting history.
 
 ## Live Links & Project Info
 - **App Name:** AION (Personal Command Center)
