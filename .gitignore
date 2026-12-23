@@ -1,0 +1,10 @@
+.env
+.netlify/
+.vercel/
+data/
+node_modules/
+*.log
+*.err
+
+.vercel
+.env*
