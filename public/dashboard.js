@@ -249,7 +249,7 @@ function updateTopMediaPill() {
   if (show) el.innerHTML = `<span class="np-eq on mini"><i></i><i></i><i></i></span><span class="t">${esc(nowPlaying.title)}${nowPlaying.artist ? ' — ' + esc(nowPlaying.artist) : ''}</span>`;
 }
 function setNowPlaying(np) {
-  const sig = np ? `${np.title}|${np.artist}|${np.is_playing}|${np.artwork_url}|${np.controllable}` : '';
+  const sig = np ? `${np.title}|${np.artist}|${np.is_playing}|${np.artwork_url}|${np.apple_music_url}|${np.controllable}` : '';
   nowPlaying = np;
   npFetchedAt = Date.now();
   updateTopMediaPill();
@@ -258,6 +258,7 @@ function setNowPlaying(np) {
     if (card) card.outerHTML = nowPlayingCard(np);
   }
   npSig = sig;
+  updateNowPlayingLive();
 }
 function updateNowPlayingLive() {
   const np = nowPlaying;
@@ -408,7 +409,7 @@ async function settingsTabHtml(tab) {
       <details class="set-det"><summary>📱 iPhone Apple Music Shortcut</summary>
         <ol class="muted" style="font-size:12px;padding-left:18px;margin:8px 0">
           <li>Shortcuts → new shortcut → <b>Get Current Song</b>.</li>
-          <li>Add <b>Get Contents of URL</b> → Method <b>POST</b> → JSON body with <code>title</code>, <code>artist</code>, <code>album</code> and <code>duration_sec</code> from the song.</li>
+          <li>Add <b>Get Contents of URL</b> → Method <b>POST</b> → JSON body with <code>title</code>, <code>artist</code>, <code>album</code>, <code>duration_sec</code>, and <code>position_sec</code> (seconds or <code>m:ss</code>). Re-sending the same song or updating <code>url</code> / <code>position_sec</code> updates elapsed time without restarting the play.</li>
           <li>Add header <code>x-api-key</code> with your API key.</li>
           <li>Run it from your Home Screen, or as an Automation when the Music app opens.</li>
         </ol>
